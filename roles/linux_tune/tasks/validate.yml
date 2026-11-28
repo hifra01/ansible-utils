@@ -1,0 +1,370 @@
+# SPDX-License-Identifier: MIT-0
+---
+# Pre-flight validation and effective configuration assembly for linux_tune
+
+- name: Validate role toggle flags and drop-in file paths
+  ansible.builtin.assert:
+    that:
+      - linux_tune_sysctl_enabled is boolean
+      - linux_tune_sysctl_apply is boolean
+      - linux_tune_sysctl_strict is boolean
+      - linux_tune_memory_enabled is boolean
+      - linux_tune_network_security_enabled is boolean
+      - linux_tune_network_performance_enabled is boolean
+      - linux_tune_conntrack_enabled is boolean
+      - linux_tune_limits_enabled is boolean
+      - linux_tune_sysctl_file is string
+      - linux_tune_sysctl_file is match('^/.+\\.conf$')
+      - linux_tune_sysctl_file != '/etc/sysctl.conf'
+      - linux_tune_modules_load_file is string
+      - linux_tune_modules_load_file is match('^/.+\\.conf$')
+      - linux_tune_limits_file is string
+      - linux_tune_limits_file is match('^/.+\\.conf$')
+      - linux_tune_limits_file != '/etc/security/limits.conf'
+      - linux_tune_sysctl_extra is mapping
+    fail_msg: >-
+      Invalid linux_tune control toggle, extra mapping, or drop-in file path.
+      Drop-in paths must be absolute .conf files and must not overwrite /etc/sysctl.conf or /etc/security/limits.conf.
+
+- name: Validate custom sysctl override key syntax
+  ansible.builtin.assert:
+    that:
+      - _linux_tune_extra_key is string
+      - _linux_tune_extra_key is match('^[a-z0-9_]+(\\.[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?)+$')
+    fail_msg: "Invalid sysctl parameter key '{{ _linux_tune_extra_key }}' in linux_tune_sysctl_extra."
+  loop: "{{ linux_tune_sysctl_extra.keys() | list }}"
+  loop_control:
+    loop_var: _linux_tune_extra_key
+
+- name: Build raw merged sysctl parameter map
+  ansible.builtin.set_fact:
+    _linux_tune_raw_sysctl: >-
+      {{
+        (
+          {
+            'fs.file-max': linux_tune_fs_file_max,
+            'vm.swappiness': linux_tune_vm_swappiness,
+            'vm.dirty_ratio': linux_tune_vm_dirty_ratio,
+            'vm.dirty_background_ratio': linux_tune_vm_dirty_background_ratio
+          } if (linux_tune_memory_enabled | bool) else {}
+        )
+        | combine(
+          {
+            'net.ipv4.tcp_synack_retries': linux_tune_tcp_synack_retries,
+            'net.ipv4.ip_local_port_range': linux_tune_ip_local_port_range,
+            'net.ipv4.tcp_rfc1337': linux_tune_tcp_rfc1337,
+            'net.ipv4.tcp_fin_timeout': linux_tune_tcp_fin_timeout,
+            'net.ipv4.tcp_keepalive_time': linux_tune_tcp_keepalive_time,
+            'net.ipv4.tcp_keepalive_probes': linux_tune_tcp_keepalive_probes,
+            'net.ipv4.tcp_keepalive_intvl': linux_tune_tcp_keepalive_intvl
+          } if (linux_tune_network_security_enabled | bool) else {}
+        )
+        | combine(
+          {
+            'net.core.rmem_max': linux_tune_rmem_max,
+            'net.core.rmem_default': linux_tune_rmem_default,
+            'net.core.wmem_max': linux_tune_wmem_max,
+            'net.core.wmem_default': linux_tune_wmem_default,
+            'net.core.somaxconn': linux_tune_somaxconn,
+            'net.core.netdev_max_backlog': linux_tune_netdev_max_backlog,
+            'net.core.optmem_max': linux_tune_optmem_max,
+            'net.ipv4.tcp_mem': linux_tune_tcp_mem,
+            'net.ipv4.udp_mem': linux_tune_udp_mem,
+            'net.ipv4.tcp_rmem': linux_tune_tcp_rmem,
+            'net.ipv4.udp_rmem_min': linux_tune_udp_rmem_min,
+            'net.ipv4.tcp_wmem': linux_tune_tcp_wmem,
+            'net.ipv4.udp_wmem_min': linux_tune_udp_wmem_min,
+            'net.ipv4.tcp_max_tw_buckets': linux_tune_tcp_max_tw_buckets,
+            'net.ipv4.tcp_tw_reuse': linux_tune_tcp_tw_reuse
+          } if (linux_tune_network_performance_enabled | bool) else {}
+        )
+        | combine(
+          {
+            'net.netfilter.nf_conntrack_max': linux_tune_nf_conntrack_max,
+            'net.netfilter.nf_conntrack_tcp_timeout_time_wait': linux_tune_nf_conntrack_tcp_timeout_time_wait
+          } if (linux_tune_conntrack_enabled | bool) else {}
+        )
+        | combine(linux_tune_sysctl_extra)
+      }}
+
+- name: Validate raw sysctl parameter values are scalar
+  ansible.builtin.assert:
+    that:
+      - item.value is not boolean
+      - item.value is string or item.value is number
+    fail_msg: "Sysctl parameter '{{ item.key }}' must be a non-boolean scalar or null/empty to omit."
+  loop: "{{ _linux_tune_raw_sysctl | dict2items }}"
+  when:
+    - linux_tune_sysctl_enabled | bool
+    - item.value is not none
+
+- name: Build effective normalized sysctl map (omitting null and empty keys)
+  ansible.builtin.set_fact:
+    _linux_tune_effective_sysctl: "{{ _linux_tune_effective_sysctl_json | from_json }}"
+  vars:
+    _linux_tune_effective_sysctl_json: >-
+      {%- set result = {} -%}
+      {%- for k, v in _linux_tune_raw_sysctl.items() -%}
+      {%-   if v is not none and (v | string | trim) != '' -%}
+      {%-     set _ = result.update({k: ((v | string | trim) | regex_replace('\s+', ' '))}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ result | to_json }}
+
+- name: Validate positive integer sysctl parameters
+  ansible.builtin.assert:
+    that:
+      - _linux_tune_effective_sysctl[_linux_tune_key] is match('^[0-9]+$')
+      - (_linux_tune_effective_sysctl[_linux_tune_key] | int) >= 1
+    fail_msg: "Sysctl parameter '{{ _linux_tune_key }}' must be a positive integer (>= 1)."
+  loop:
+    - fs.file-max
+    - net.ipv4.tcp_fin_timeout
+    - net.ipv4.tcp_keepalive_time
+    - net.ipv4.tcp_keepalive_probes
+    - net.ipv4.tcp_keepalive_intvl
+    - net.core.rmem_default
+    - net.core.rmem_max
+    - net.core.wmem_default
+    - net.core.wmem_max
+    - net.core.somaxconn
+    - net.core.netdev_max_backlog
+    - net.core.optmem_max
+    - net.ipv4.udp_rmem_min
+    - net.ipv4.udp_wmem_min
+    - net.ipv4.tcp_max_tw_buckets
+    - net.netfilter.nf_conntrack_max
+    - net.netfilter.nf_conntrack_tcp_timeout_time_wait
+  loop_control:
+    loop_var: _linux_tune_key
+  when:
+    - linux_tune_sysctl_enabled | bool
+    - _linux_tune_key in _linux_tune_effective_sysctl
+
+- name: Validate bounded integer sysctl parameters and cross-key buffer/cache constraints
+  ansible.builtin.assert:
+    that:
+      - >-
+        ('vm.swappiness' not in _linux_tune_effective_sysctl) or
+        (_linux_tune_effective_sysctl['vm.swappiness'] is match('^[0-9]+$') and
+         0 <= (_linux_tune_effective_sysctl['vm.swappiness'] | int) <= 200)
+      - >-
+        ('vm.dirty_ratio' not in _linux_tune_effective_sysctl) or
+        (_linux_tune_effective_sysctl['vm.dirty_ratio'] is match('^[0-9]+$') and
+         0 <= (_linux_tune_effective_sysctl['vm.dirty_ratio'] | int) <= 100)
+      - >-
+        ('vm.dirty_background_ratio' not in _linux_tune_effective_sysctl) or
+        (_linux_tune_effective_sysctl['vm.dirty_background_ratio'] is match('^[0-9]+$') and
+         0 <= (_linux_tune_effective_sysctl['vm.dirty_background_ratio'] | int) <= 100)
+      - >-
+        ('vm.dirty_background_ratio' not in _linux_tune_effective_sysctl) or
+        ('vm.dirty_ratio' not in _linux_tune_effective_sysctl) or
+        ((_linux_tune_effective_sysctl['vm.dirty_background_ratio'] | int) <
+         (_linux_tune_effective_sysctl['vm.dirty_ratio'] | int))
+      - >-
+        ('net.ipv4.tcp_synack_retries' not in _linux_tune_effective_sysctl) or
+        (_linux_tune_effective_sysctl['net.ipv4.tcp_synack_retries'] is match('^[0-9]+$') and
+         0 <= (_linux_tune_effective_sysctl['net.ipv4.tcp_synack_retries'] | int) <= 255)
+      - >-
+        ('net.ipv4.tcp_rfc1337' not in _linux_tune_effective_sysctl) or
+        (_linux_tune_effective_sysctl['net.ipv4.tcp_rfc1337'] is match('^[01]$'))
+      - >-
+        ('net.ipv4.tcp_tw_reuse' not in _linux_tune_effective_sysctl) or
+        (_linux_tune_effective_sysctl['net.ipv4.tcp_tw_reuse'] is match('^[012]$'))
+      - >-
+        ('net.core.rmem_default' not in _linux_tune_effective_sysctl) or
+        ('net.core.rmem_max' not in _linux_tune_effective_sysctl) or
+        ((_linux_tune_effective_sysctl['net.core.rmem_default'] | int) <=
+         (_linux_tune_effective_sysctl['net.core.rmem_max'] | int))
+      - >-
+        ('net.core.wmem_default' not in _linux_tune_effective_sysctl) or
+        ('net.core.wmem_max' not in _linux_tune_effective_sysctl) or
+        ((_linux_tune_effective_sysctl['net.core.wmem_default'] | int) <=
+         (_linux_tune_effective_sysctl['net.core.wmem_max'] | int))
+    fail_msg: >-
+      Sysctl validation failed: verify vm.swappiness (0..200), vm.dirty_background_ratio < vm.dirty_ratio (0..100),
+      tcp_synack_retries (0..255), tcp_rfc1337 (0/1), tcp_tw_reuse (0..2), and rmem_default <= rmem_max / wmem_default <= wmem_max.
+  when: linux_tune_sysctl_enabled | bool
+
+- name: Validate net.ipv4.ip_local_port_range format and bounds
+  ansible.builtin.assert:
+    that:
+      - _linux_tune_effective_sysctl['net.ipv4.ip_local_port_range'] is match('^[0-9]+ [0-9]+$')
+      - >-
+        (_linux_tune_effective_sysctl['net.ipv4.ip_local_port_range'].split(' ')[0] | int) >= 1024
+      - >-
+        (_linux_tune_effective_sysctl['net.ipv4.ip_local_port_range'].split(' ')[0] | int) <
+        (_linux_tune_effective_sysctl['net.ipv4.ip_local_port_range'].split(' ')[1] | int)
+      - >-
+        (_linux_tune_effective_sysctl['net.ipv4.ip_local_port_range'].split(' ')[1] | int) <= 65535
+    fail_msg: "net.ipv4.ip_local_port_range must be two integers 'min max' with 1024 <= min < max <= 65535."
+  when:
+    - linux_tune_sysctl_enabled | bool
+    - "'net.ipv4.ip_local_port_range' in _linux_tune_effective_sysctl"
+
+- name: Validate 3-integer TCP/UDP buffer vector sysctl parameters
+  ansible.builtin.assert:
+    that:
+      - _linux_tune_effective_sysctl[_linux_tune_vec_key] is match('^[0-9]+ [0-9]+ [0-9]+$')
+      - >-
+        (_linux_tune_effective_sysctl[_linux_tune_vec_key].split(' ')[0] | int) >= 1
+      - >-
+        (_linux_tune_effective_sysctl[_linux_tune_vec_key].split(' ')[0] | int) <=
+        (_linux_tune_effective_sysctl[_linux_tune_vec_key].split(' ')[1] | int)
+      - >-
+        (_linux_tune_effective_sysctl[_linux_tune_vec_key].split(' ')[1] | int) <=
+        (_linux_tune_effective_sysctl[_linux_tune_vec_key].split(' ')[2] | int)
+    fail_msg: "Sysctl vector '{{ _linux_tune_vec_key }}' must be three integers 'min default max' with 0 < min <= default <= max."
+  loop:
+    - net.ipv4.tcp_rmem
+    - net.ipv4.tcp_wmem
+    - net.ipv4.tcp_mem
+    - net.ipv4.udp_mem
+  loop_control:
+    loop_var: _linux_tune_vec_key
+  when:
+    - linux_tune_sysctl_enabled | bool
+    - _linux_tune_vec_key in _linux_tune_effective_sysctl
+
+- name: Validate PAM resource limits base configuration
+  ansible.builtin.assert:
+    that:
+      - linux_tune_limits_domains is sequence
+      - linux_tune_limits_domains is not string
+      - linux_tune_limits_domains is not mapping
+      - linux_tune_limits_extra is sequence
+      - linux_tune_limits_extra is not string
+      - linux_tune_limits_extra is not mapping
+      - (linux_tune_limits_domains | length > 0) or (linux_tune_limits_extra | length > 0)
+      - linux_tune_limits_nproc_soft is not boolean
+      - linux_tune_limits_nproc_hard is not boolean
+      - linux_tune_limits_nofile_soft is not boolean
+      - linux_tune_limits_nofile_hard is not boolean
+      - >-
+        (linux_tune_limits_nproc_soft | string == 'unlimited') or
+        ((linux_tune_limits_nproc_soft | string) is match('^[0-9]+$') and (linux_tune_limits_nproc_soft | int) >= 1)
+      - >-
+        (linux_tune_limits_nproc_hard | string == 'unlimited') or
+        ((linux_tune_limits_nproc_hard | string) is match('^[0-9]+$') and (linux_tune_limits_nproc_hard | int) >= 1)
+      - >-
+        (linux_tune_limits_nofile_soft | string == 'unlimited') or
+        ((linux_tune_limits_nofile_soft | string) is match('^[0-9]+$') and (linux_tune_limits_nofile_soft | int) >= 1)
+      - >-
+        (linux_tune_limits_nofile_hard | string == 'unlimited') or
+        ((linux_tune_limits_nofile_hard | string) is match('^[0-9]+$') and (linux_tune_limits_nofile_hard | int) >= 1)
+    fail_msg: "Invalid PAM limits domains or nproc/nofile values (must be positive integers or 'unlimited')."
+  when: linux_tune_limits_enabled | bool
+
+- name: Validate PAM limit domain entries
+  ansible.builtin.assert:
+    that:
+      - _linux_tune_domain is string
+      - (_linux_tune_domain | trim) != ''
+      - _linux_tune_domain is not match('.*\\s.*')
+    fail_msg: "Invalid PAM limit domain '{{ _linux_tune_domain }}' in linux_tune_limits_domains."
+  loop: "{{ linux_tune_limits_domains }}"
+  loop_control:
+    loop_var: _linux_tune_domain
+  when: linux_tune_limits_enabled | bool
+
+- name: Validate custom linux_tune_limits_extra entries
+  ansible.builtin.assert:
+    that:
+      - _linux_tune_limit_item is mapping
+      - "'domain' in _linux_tune_limit_item"
+      - "'type' in _linux_tune_limit_item"
+      - "'item' in _linux_tune_limit_item"
+      - "'value' in _linux_tune_limit_item"
+      - _linux_tune_limit_item.domain is string
+      - (_linux_tune_limit_item.domain | trim) != ''
+      - _linux_tune_limit_item.domain is not match('.*\\s.*')
+      - _linux_tune_limit_item.type in ['soft', 'hard', '-']
+      - >-
+        _linux_tune_limit_item.item in [
+          'core', 'data', 'fsize', 'memlock', 'nofile', 'rss', 'stack', 'cpu', 'nproc',
+          'as', 'maxlogins', 'maxsyslogins', 'priority', 'locks', 'sigpending', 'msgqueue',
+          'nice', 'rtprio'
+        ]
+      - _linux_tune_limit_item.value is not boolean
+      - >-
+        (_linux_tune_limit_item.value | string == 'unlimited') or
+        ((_linux_tune_limit_item.value | string) is match('^[0-9]+$') and (_linux_tune_limit_item.value | int) >= 0)
+    fail_msg: "Invalid PAM limit entry in linux_tune_limits_extra: {{ _linux_tune_limit_item }}"
+  loop: "{{ linux_tune_limits_extra }}"
+  loop_control:
+    loop_var: _linux_tune_limit_item
+  when: linux_tune_limits_enabled | bool
+
+- name: Build effective PAM limits entry list
+  ansible.builtin.set_fact:
+    _linux_tune_effective_limits: "{{ _linux_tune_effective_limits_json | from_json }}"
+  vars:
+    _linux_tune_effective_limits_json: >-
+      {%- set entries = [] -%}
+      {%- if linux_tune_limits_enabled | bool -%}
+      {%-   for dom in linux_tune_limits_domains -%}
+      {%-     set _ = entries.append({'domain': dom, 'type': 'soft', 'item': 'nproc', 'value': (linux_tune_limits_nproc_soft | string)}) -%}
+      {%-     set _ = entries.append({'domain': dom, 'type': 'hard', 'item': 'nproc', 'value': (linux_tune_limits_nproc_hard | string)}) -%}
+      {%-     set _ = entries.append({'domain': dom, 'type': 'soft', 'item': 'nofile', 'value': (linux_tune_limits_nofile_soft | string)}) -%}
+      {%-     set _ = entries.append({'domain': dom, 'type': 'hard', 'item': 'nofile', 'value': (linux_tune_limits_nofile_hard | string)}) -%}
+      {%-   endfor -%}
+      {%-   for extra in linux_tune_limits_extra -%}
+      {%-     set _ = entries.append({
+                'domain': (extra.domain | string | trim),
+                'type': (extra.type | string),
+                'item': (extra.item | string),
+                'value': (extra.value | string)
+              }) -%}
+      {%-   endfor -%}
+      {%- endif -%}
+      {{ entries | to_json }}
+
+- name: Validate PAM soft <= hard ordering and nofile <= fs.file-max
+  ansible.builtin.assert:
+    that:
+      - _linux_tune_limit_pair_errors | length == 0
+      - _linux_tune_nofile_ceiling_errors | length == 0
+    fail_msg: >-
+      PAM limits validation failed: {{ (_linux_tune_limit_pair_errors + _linux_tune_nofile_ceiling_errors) | join('; ') }}
+  vars:
+    _linux_tune_limit_pair_errors: "{{ _linux_tune_limit_pair_errors_json | from_json }}"
+    _linux_tune_nofile_ceiling_errors: "{{ _linux_tune_nofile_ceiling_errors_json | from_json }}"
+    _linux_tune_limit_pair_errors_json: >-
+      {%- set errs = [] -%}
+      {%- set grouped = {} -%}
+      {%- for e in _linux_tune_effective_limits -%}
+      {%-   set k = e.domain ~ '|' ~ e.item -%}
+      {%-   if k not in grouped -%}
+      {%-     set _ = grouped.update({k: {'soft': [], 'hard': []}}) -%}
+      {%-   endif -%}
+      {%-   if e.type in ['soft', '-'] -%}
+      {%-     set _ = grouped[k]['soft'].append(e.value) -%}
+      {%-   endif -%}
+      {%-   if e.type in ['hard', '-'] -%}
+      {%-     set _ = grouped[k]['hard'].append(e.value) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- for k, pair in grouped.items() -%}
+      {%-   if pair.soft | length > 0 and pair.hard | length > 0 -%}
+      {%-     for sv in pair.soft -%}
+      {%-       for hv in pair.hard -%}
+      {%-         if hv != 'unlimited' and (sv == 'unlimited' or (sv | int) > (hv | int)) -%}
+      {%-           set _ = errs.append('soft (' ~ sv ~ ') exceeds hard (' ~ hv ~ ') for ' ~ k) -%}
+      {%-         endif -%}
+      {%-       endfor -%}
+      {%-     endfor -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ errs | to_json }}
+    _linux_tune_nofile_ceiling_errors_json: >-
+      {%- set errs = [] -%}
+      {%- if (linux_tune_sysctl_enabled | bool) and ('fs.file-max' in _linux_tune_effective_sysctl) -%}
+      {%-   set fmax = _linux_tune_effective_sysctl['fs.file-max'] | int -%}
+      {%-   for e in _linux_tune_effective_limits -%}
+      {%-     if e.item == 'nofile' and e.value != 'unlimited' and (e.value | int) > fmax -%}
+      {%-       set _ = errs.append('nofile (' ~ e.value ~ ') for ' ~ e.domain ~ ' exceeds fs.file-max (' ~ fmax ~ ')') -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%- endif -%}
+      {{ errs | to_json }}
+  when: linux_tune_limits_enabled | bool

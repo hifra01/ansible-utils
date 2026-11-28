@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: MIT-0
+---
+# Kernel sysctl and nf_conntrack module management for linux_tune
+
+- name: Configure kernel tuning and conntrack module when enabled
+  when: linux_tune_sysctl_enabled | bool
+  block:
+    - name: Configure nf_conntrack module persistence and runtime state
+      when: linux_tune_conntrack_enabled | bool
+      block:
+        - name: Ensure modules-load.d directory exists
+          ansible.builtin.file:
+            path: "{{ linux_tune_modules_load_file | dirname }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Persist nf_conntrack kernel module loading across reboots
+          ansible.builtin.copy:
+            dest: "{{ linux_tune_modules_load_file }}"
+            content: |
+              # Managed by Ansible (hifra01.utils.linux_tune) - DO NOT EDIT MANUALLY
+              nf_conntrack
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Check whether nf_conntrack module is active in kernel
+          ansible.builtin.stat:
+            path: /sys/module/nf_conntrack
+          register: _linux_tune_nf_conntrack_stat
+
+        - name: Load nf_conntrack kernel module when not yet active
+          community.general.modprobe:
+            name: nf_conntrack
+            state: present
+          register: _linux_tune_modprobe
+          failed_when:
+            - linux_tune_sysctl_strict | bool
+            - _linux_tune_modprobe is failed
+          when:
+            - linux_tune_sysctl_apply | bool
+            - not _linux_tune_nf_conntrack_stat.stat.exists
+
+    - name: Remove nf_conntrack modules-load drop-in when conntrack tuning is disabled
+      ansible.builtin.file:
+        path: "{{ linux_tune_modules_load_file }}"
+        state: absent
+      when: not (linux_tune_conntrack_enabled | bool)
+
+    - name: Ensure sysctl drop-in directory exists
+      ansible.builtin.file:
+        path: "{{ linux_tune_sysctl_file | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Render sysctl tuning drop-in configuration
+      ansible.builtin.template:
+        src: sysctl.conf.j2
+        dest: "{{ linux_tune_sysctl_file }}"
+        owner: root
+        group: root
+        mode: '0644'
+      notify: reload system sysctl
+
+    - name: Flush sysctl reload handler after drop-in update
+      ansible.builtin.meta: flush_handlers
+      when: linux_tune_sysctl_apply | bool
+
+    - name: Synchronize drifted writable runtime sysctl parameters
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] }}"
+          - "-c"
+          - |
+            import errno, json, os, shutil, subprocess, sys
+            desired = json.loads(sys.argv[1])
+            strict = json.loads(sys.argv[2])
+            sysctl_bin = shutil.which("sysctl") or ("/usr/sbin/sysctl" if os.path.exists("/usr/sbin/sysctl") else "/sbin/sysctl")
+            ro_markers = ("read-only file system", "permission denied", "operation not permitted", "no such file or directory")
+            ro_errnos = {errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOENT}
+            trans = str.maketrans({".": "/", "/": "."})
+            applied, errors = [], []
+
+            def is_kernel_unwritable(sys_path):
+                try:
+                    fd = os.open(sys_path, os.O_WRONLY)
+                except OSError as exc:
+                    return exc.errno in ro_errnos
+                os.close(fd)
+                return False
+
+            for key, exp in desired.items():
+                path = "/proc/sys/" + key.translate(trans)
+                if not os.path.exists(path):
+                    if strict:
+                        errors.append(f"missing: {key}")
+                    continue
+                try:
+                    with open(path, "r", encoding="utf-8") as fh:
+                        cur_norm = " ".join(fh.read().split())
+                except OSError as exc:
+                    if strict:
+                        errors.append(f"unreadable {key}: {exc}")
+                    continue
+                exp_norm = " ".join(str(exp).split())
+                if cur_norm != exp_norm:
+                    proc = subprocess.run([sysctl_bin, "-w", f"{key}={exp_norm}"], capture_output=True, text=True)
+                    stderr = proc.stderr or ""
+                    stderr_low = stderr.lower()
+                    if any(m in stderr_low for m in ro_markers) or ((proc.returncode != 0 or stderr.strip()) and is_kernel_unwritable(path)):
+                        if strict:
+                            errors.append(f"{key}: {(stderr or proc.stdout).strip()}")
+                        continue
+                    if proc.returncode == 0 and not stderr.strip():
+                        try:
+                            with open(path, "r", encoding="utf-8") as fh:
+                                after_norm = " ".join(fh.read().split())
+                        except OSError:
+                            after_norm = cur_norm
+                        if after_norm != cur_norm:
+                            applied.append(key)
+                        elif strict:
+                            errors.append(f"{key}: value remained {after_norm!r} after sysctl write")
+                    else:
+                        errors.append(f"{key}: {(stderr or proc.stdout).strip()}")
+            if errors:
+                sys.stderr.write("; ".join(errors) + "\n")
+                sys.exit(1)
+            print(json.dumps({"applied": applied}))
+          - "{{ _linux_tune_effective_sysctl | to_json }}"
+          - "{{ linux_tune_sysctl_strict | bool | to_json }}"
+      register: _linux_tune_drift_sync
+      changed_when:
+        - (_linux_tune_drift_sync.stdout | default('') | trim) != ''
+        - (_linux_tune_drift_sync.stdout | from_json).applied | length > 0
+      when:
+        - linux_tune_sysctl_apply | bool
+        - _linux_tune_effective_sysctl | length > 0
+
+- name: Remove managed sysctl and modules-load files when sysctl tuning is disabled
+  when: not (linux_tune_sysctl_enabled | bool)
+  block:
+    - name: Remove managed sysctl tuning drop-in file
+      ansible.builtin.file:
+        path: "{{ linux_tune_sysctl_file }}"
+        state: absent
+      notify: reload system sysctl
+
+    - name: Remove managed nf_conntrack modules-load drop-in file
+      ansible.builtin.file:
+        path: "{{ linux_tune_modules_load_file }}"
+        state: absent

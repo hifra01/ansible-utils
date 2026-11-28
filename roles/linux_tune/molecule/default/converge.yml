@@ -1,0 +1,16 @@
+---
+- name: Converge
+  hosts: all
+  become: true
+  tasks:
+    - name: Include hifra01.utils.linux_tune role
+      ansible.builtin.include_role:
+        name: hifra01.utils.linux_tune
+      vars:
+        linux_tune_sysctl_extra:
+          net.ipv4.tcp_slow_start_after_idle: 0
+        linux_tune_limits_extra:
+          - domain: "nobody"
+            type: "soft"
+            item: "core"
+            value: 0

@@ -1,0 +1,5 @@
+# Managed by Ansible (hifra01.utils.linux_tune) - DO NOT EDIT MANUALLY
+
+{% for entry in _linux_tune_effective_limits %}
+{{ entry.domain }} {{ entry.type }} {{ entry.item }} {{ entry.value }}
+{% endfor %}

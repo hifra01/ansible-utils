@@ -1,0 +1,343 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  vars:
+    _linux_tune_verify_converge_sysctl_extra:
+      net.ipv4.tcp_slow_start_after_idle: 0
+    _linux_tune_verify_converge_limits_extra:
+      - domain: "nobody"
+        type: "soft"
+        item: "core"
+        value: 0
+  tasks:
+    - name: Stat managed drop-in files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _linux_tune_verify_stats
+      loop:
+        - /etc/sysctl.d/99-zz-linux-tune.conf
+        - /etc/modules-load.d/linux-tune.conf
+        - /etc/security/limits.d/99-linux-tune.conf
+
+    - name: Assert managed drop-in files exist with expected ownership and mode
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.mode == '0644'
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+      loop: "{{ _linux_tune_verify_stats.results }}"
+
+    - name: Read managed and vendor configuration files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      register: _linux_tune_verify_slurp
+      loop:
+        - /etc/sysctl.d/99-zz-linux-tune.conf
+        - /etc/modules-load.d/linux-tune.conf
+        - /etc/security/limits.d/99-linux-tune.conf
+        - /etc/sysctl.conf
+        - /etc/security/limits.conf
+
+    - name: Decode slurped file contents
+      ansible.builtin.set_fact:
+        _verify_sysctl_dropin: "{{ _linux_tune_verify_slurp.results[0].content | b64decode }}"
+        _verify_modules_dropin: "{{ _linux_tune_verify_slurp.results[1].content | b64decode }}"
+        _verify_limits_dropin: "{{ _linux_tune_verify_slurp.results[2].content | b64decode }}"
+        _verify_vendor_sysctl: "{{ _linux_tune_verify_slurp.results[3].content | b64decode }}"
+        _verify_vendor_limits: "{{ _linux_tune_verify_slurp.results[4].content | b64decode }}"
+
+    - name: Assert sysctl drop-in contents, default values, and omitted tcp_mem/udp_mem
+      ansible.builtin.assert:
+        that:
+          - "'fs.file-max = 2097152' in _verify_sysctl_dropin"
+          - "'vm.swappiness = 10' in _verify_sysctl_dropin"
+          - "'vm.dirty_ratio = 40' in _verify_sysctl_dropin"
+          - "'vm.dirty_background_ratio = 2' in _verify_sysctl_dropin"
+          - "'net.ipv4.tcp_synack_retries = 2' in _verify_sysctl_dropin"
+          - "'net.ipv4.ip_local_port_range = 2000 65535' in _verify_sysctl_dropin"
+          - "'net.ipv4.tcp_rfc1337 = 1' in _verify_sysctl_dropin"
+          - "'net.ipv4.tcp_fin_timeout = 15' in _verify_sysctl_dropin"
+          - "'net.core.rmem_default = 262144' in _verify_sysctl_dropin"
+          - "'net.core.rmem_max = 16777216' in _verify_sysctl_dropin"
+          - "'net.core.wmem_default = 262144' in _verify_sysctl_dropin"
+          - "'net.core.wmem_max = 16777216' in _verify_sysctl_dropin"
+          - "'net.core.optmem_max = 25165824' in _verify_sysctl_dropin"
+          - "'net.ipv4.tcp_rmem = 8192 87380 16777216' in _verify_sysctl_dropin"
+          - "'net.ipv4.tcp_wmem = 8192 65536 16777216' in _verify_sysctl_dropin"
+          - "'net.netfilter.nf_conntrack_max = 65536' in _verify_sysctl_dropin"
+          - "'net.netfilter.nf_conntrack_tcp_timeout_time_wait = 30' in _verify_sysctl_dropin"
+          - "'net.ipv4.tcp_slow_start_after_idle = 0' in _verify_sysctl_dropin"
+          - "'net.ipv4.tcp_mem' not in _verify_sysctl_dropin"
+          - "'net.ipv4.udp_mem' not in _verify_sysctl_dropin"
+          - "'nf_conntrack' in _verify_modules_dropin"
+
+    - name: Assert PAM limits drop-in contents and vendor file preservation
+      ansible.builtin.assert:
+        that:
+          - "'* soft nproc 65536' in _verify_limits_dropin"
+          - "'* hard nproc 65536' in _verify_limits_dropin"
+          - "'* soft nofile 65536' in _verify_limits_dropin"
+          - "'* hard nofile 65536' in _verify_limits_dropin"
+          - "'root soft nproc 65536' in _verify_limits_dropin"
+          - "'root hard nproc 65536' in _verify_limits_dropin"
+          - "'root soft nofile 65536' in _verify_limits_dropin"
+          - "'root hard nofile 65536' in _verify_limits_dropin"
+          - "'nobody soft core 0' in _verify_limits_dropin"
+          - "'# molecule-vendor-sysctl-marker' in _verify_vendor_sysctl"
+          - "'net.ipv4.tcp_fin_timeout = 45' in _verify_vendor_sysctl"
+          - "'Managed by Ansible' not in _verify_vendor_sysctl"
+          - "'# molecule-vendor-limits-marker' in _verify_vendor_limits"
+          - "'Managed by Ansible' not in _verify_vendor_limits"
+
+    - name: Verify 99-zz-linux-tune.conf sorts after 99-sysctl.conf in /etc/sysctl.d
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] }}"
+          - "-c"
+          - |
+            import os
+            files = sorted(f for f in os.listdir("/etc/sysctl.d") if f.endswith(".conf"))
+            assert "99-sysctl.conf" in files, f"99-sysctl.conf missing from {files}"
+            assert "99-zz-linux-tune.conf" in files, f"99-zz-linux-tune.conf missing from {files}"
+            assert files.index("99-zz-linux-tune.conf") > files.index("99-sysctl.conf"), files
+      changed_when: false
+
+    - name: Check whether systemd-sysctl binary is installed
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _verify_systemd_sysctl_bins
+      loop:
+        - /usr/lib/systemd/systemd-sysctl
+        - /lib/systemd/systemd-sysctl
+
+    - name: Run systemd-sysctl when installed to verify 99-zz- boot precedence
+      ansible.builtin.command:
+        argv:
+          - "{{ (_verify_systemd_sysctl_bins.results | selectattr('stat.exists') | map(attribute='stat.path') | list)[0] }}"
+      changed_when: false
+      when: (_verify_systemd_sysctl_bins.results | selectattr('stat.exists') | list | length) > 0
+
+    - name: Verify writable runtime /proc/sys parameters match configured values
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] }}"
+          - "-c"
+          - |
+            import json
+            checks = {
+                "/proc/sys/net/ipv4/tcp_fin_timeout": "15",
+                "/proc/sys/net/ipv4/ip_local_port_range": "2000 65535",
+                "/proc/sys/net/ipv4/tcp_keepalive_time": "300",
+                "/proc/sys/net/ipv4/tcp_synack_retries": "2",
+                "/proc/sys/net/ipv4/tcp_slow_start_after_idle": "0",
+            }
+            out = {}
+            for path, expected in checks.items():
+                with open(path, "r", encoding="utf-8") as fh:
+                    actual = " ".join(fh.read().split())
+                assert actual == expected, f"{path}: expected {expected!r}, got {actual!r}"
+                out[path] = actual
+            print(json.dumps(out))
+      changed_when: false
+
+    - name: Verify PAM login session applies configured RLIMIT_NOFILE and RLIMIT_NPROC
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] }}"
+          - "-c"
+          - |
+            import ctypes, ctypes.util, os, resource
+            lib_path = ctypes.util.find_library("pam") or "libpam.so.0"
+            libpam = ctypes.CDLL(lib_path)
+
+            class PamMessage(ctypes.Structure):
+                _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+            class PamResponse(ctypes.Structure):
+                _fields_ = [("resp", ctypes.c_char_p), ("resp_retcode", ctypes.c_int)]
+
+            CONV_FUNC = ctypes.CFUNCTYPE(
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.POINTER(PamMessage)),
+                ctypes.POINTER(ctypes.POINTER(PamResponse)),
+                ctypes.c_void_p,
+            )
+
+            class PamConv(ctypes.Structure):
+                _fields_ = [("conv", CONV_FUNC), ("appdata_ptr", ctypes.c_void_p)]
+
+            def noop_conv(n_msg, msg, resp, appdata_ptr):
+                return 0
+
+            conv = PamConv(CONV_FUNC(noop_conv), None)
+            pamh = ctypes.c_void_p()
+            rc = libpam.pam_start(b"login", b"root", ctypes.byref(conv), ctypes.byref(pamh))
+            assert rc == 0, f"pam_start failed: {rc}"
+            try:
+                rc = libpam.pam_open_session(pamh, 0)
+                assert rc == 0, f"pam_open_session failed: {rc}"
+                nofile = resource.getrlimit(resource.RLIMIT_NOFILE)
+                nproc = resource.getrlimit(resource.RLIMIT_NPROC)
+                assert nofile == (65536, 65536), f"Unexpected RLIMIT_NOFILE: {nofile}"
+                assert nproc == (65536, 65536), f"Unexpected RLIMIT_NPROC: {nproc}"
+                libpam.pam_close_session(pamh, 0)
+            finally:
+                libpam.pam_end(pamh, 0)
+            print(f"PAM session limits verified: nofile={nofile}, nproc={nproc}")
+      changed_when: false
+
+    - name: Simulate live runtime sysctl drift for self-healing test
+      ansible.builtin.command: sysctl -w net.ipv4.tcp_fin_timeout=33
+      changed_when: true
+
+    - name: Re-run hifra01.utils.linux_tune to verify live runtime drift recovery
+      ansible.builtin.include_role:
+        name: hifra01.utils.linux_tune
+      vars:
+        linux_tune_sysctl_extra: "{{ _linux_tune_verify_converge_sysctl_extra }}"
+        linux_tune_limits_extra: "{{ _linux_tune_verify_converge_limits_extra }}"
+
+    - name: Assert live runtime drift was healed back to 15
+      ansible.builtin.command: sysctl -n net.ipv4.tcp_fin_timeout
+      register: _verify_healed_fin
+      changed_when: false
+      failed_when: (_verify_healed_fin.stdout | trim) != '15'
+
+    - name: Verify pre-flight guard rejects rmem_default > rmem_max
+      block:
+        - name: Attempt invalid rmem_default > rmem_max configuration
+          ansible.builtin.include_role:
+            name: hifra01.utils.linux_tune
+          vars:
+            linux_tune_rmem_default: 31457280
+            linux_tune_rmem_max: 16777216
+      rescue:
+        - name: Record expected rmem validation failure
+          ansible.builtin.set_fact:
+            _verify_guard_rmem_failed: true
+
+    - name: Verify pre-flight guard rejects dirty_background_ratio >= dirty_ratio
+      block:
+        - name: Attempt invalid dirty ratio ordering
+          ansible.builtin.include_role:
+            name: hifra01.utils.linux_tune
+          vars:
+            linux_tune_vm_dirty_background_ratio: 50
+            linux_tune_vm_dirty_ratio: 40
+      rescue:
+        - name: Record expected dirty ratio validation failure
+          ansible.builtin.set_fact:
+            _verify_guard_dirty_failed: true
+
+    - name: Verify pre-flight guard rejects inverted ip_local_port_range
+      block:
+        - name: Attempt invalid inverted port range
+          ansible.builtin.include_role:
+            name: hifra01.utils.linux_tune
+          vars:
+            linux_tune_ip_local_port_range: "60000 2000"
+      rescue:
+        - name: Record expected port range validation failure
+          ansible.builtin.set_fact:
+            _verify_guard_port_failed: true
+
+    - name: Verify pre-flight guard rejects soft > hard PAM limits
+      block:
+        - name: Attempt invalid soft > hard PAM limits
+          ansible.builtin.include_role:
+            name: hifra01.utils.linux_tune
+          vars:
+            linux_tune_limits_nofile_soft: 131072
+            linux_tune_limits_nofile_hard: 65536
+      rescue:
+        - name: Record expected soft > hard validation failure
+          ansible.builtin.set_fact:
+            _verify_guard_pam_failed: true
+
+    - name: Verify pre-flight guard rejects nofile > fs.file-max
+      block:
+        - name: Attempt invalid nofile exceeding fs.file-max
+          ansible.builtin.include_role:
+            name: hifra01.utils.linux_tune
+          vars:
+            linux_tune_limits_nofile_soft: 65536
+            linux_tune_limits_nofile_hard: 4000000
+            linux_tune_fs_file_max: 2097152
+      rescue:
+        - name: Record expected nofile ceiling validation failure
+          ansible.builtin.set_fact:
+            _verify_guard_ceiling_failed: true
+
+    - name: Assert all pre-flight safety guards triggered cleanly
+      ansible.builtin.assert:
+        that:
+          - _verify_guard_rmem_failed | default(false)
+          - _verify_guard_dirty_failed | default(false)
+          - _verify_guard_port_failed | default(false)
+          - _verify_guard_pam_failed | default(false)
+          - _verify_guard_ceiling_failed | default(false)
+
+    - name: Verify null key omission and category disable behavior
+      ansible.builtin.include_role:
+        name: hifra01.utils.linux_tune
+      vars:
+        linux_tune_conntrack_enabled: false
+        linux_tune_sysctl_extra:
+          vm.swappiness: null
+
+    - name: Read updated sysctl drop-in and stat modules-load file after null/category disable
+      ansible.builtin.slurp:
+        src: /etc/sysctl.d/99-zz-linux-tune.conf
+      register: _verify_omitted_slurp
+
+    - name: Stat modules-load file after conntrack disable
+      ansible.builtin.stat:
+        path: /etc/modules-load.d/linux-tune.conf
+      register: _verify_omitted_modules_stat
+
+    - name: Assert omitted keys and disabled conntrack file are absent
+      ansible.builtin.assert:
+        that:
+          - "'vm.swappiness' not in (_verify_omitted_slurp.content | b64decode)"
+          - "'nf_conntrack' not in (_verify_omitted_slurp.content | b64decode)"
+          - not _verify_omitted_modules_stat.stat.exists
+
+    - name: Verify disable cleanup removes drop-ins and restores /etc/sysctl.conf runtime default
+      ansible.builtin.include_role:
+        name: hifra01.utils.linux_tune
+      vars:
+        linux_tune_sysctl_enabled: false
+        linux_tune_limits_enabled: false
+
+    - name: Stat drop-ins after disabling both subsystems
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _verify_disabled_stats
+      loop:
+        - /etc/sysctl.d/99-zz-linux-tune.conf
+        - /etc/modules-load.d/linux-tune.conf
+        - /etc/security/limits.d/99-linux-tune.conf
+
+    - name: Check live net.ipv4.tcp_fin_timeout restored from /etc/sysctl.conf
+      ansible.builtin.command: sysctl -n net.ipv4.tcp_fin_timeout
+      register: _verify_restored_fin
+      changed_when: false
+
+    - name: Assert drop-ins were removed and /etc/sysctl.conf value (45) took effect
+      ansible.builtin.assert:
+        that:
+          - not _verify_disabled_stats.results[0].stat.exists
+          - not _verify_disabled_stats.results[1].stat.exists
+          - not _verify_disabled_stats.results[2].stat.exists
+          - (_verify_restored_fin.stdout | trim) == '45'
+
+    - name: Restore converged state after verification tests
+      ansible.builtin.include_role:
+        name: hifra01.utils.linux_tune
+      vars:
+        linux_tune_sysctl_extra: "{{ _linux_tune_verify_converge_sysctl_extra }}"
+        linux_tune_limits_extra: "{{ _linux_tune_verify_converge_limits_extra }}"

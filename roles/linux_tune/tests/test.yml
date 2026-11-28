@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT-0
+---
+- name: Test linux_tune role
+  hosts: localhost
+  remote_user: root
+  roles:
+    - hifra01.utils.linux_tune

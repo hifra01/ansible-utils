@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT-0
+---
+# Prerequisite package installation for linux_tune
+
+- name: Build required prerequisite package list
+  ansible.builtin.set_fact:
+    _linux_tune_required_packages: >-
+      {{
+        (
+          (linux_tune_sysctl_packages if (linux_tune_sysctl_enabled | bool) else [])
+          + (linux_tune_limits_packages if (linux_tune_limits_enabled | bool) else [])
+        ) | unique | list
+      }}
+
+- name: Update apt cache on Debian family
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  register: _linux_tune_apt_cache
+  retries: 3
+  delay: 5
+  until: _linux_tune_apt_cache is succeeded
+  when:
+    - _linux_tune_required_packages | length > 0
+    - ansible_facts['os_family'] == 'Debian'
+
+- name: Install required kernel tuning and PAM packages
+  ansible.builtin.package:
+    name: "{{ _linux_tune_required_packages }}"
+    state: present
+  register: _linux_tune_pkg_install
+  retries: 3
+  delay: 5
+  until: _linux_tune_pkg_install is succeeded
+  when: _linux_tune_required_packages | length > 0
