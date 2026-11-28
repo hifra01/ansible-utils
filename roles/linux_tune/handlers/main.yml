@@ -11,20 +11,47 @@
     - linux_tune_sysctl_strict | bool
 
 - name: Reload system sysctl configurations (non-strict)
-  ansible.builtin.command: sysctl -e --system
-  register: _linux_tune_sysctl_reload
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts['python']['executable'] }}"
+      - "-c"
+      - |
+        import errno, os, re, shutil, subprocess, sys
+        sysctl_bin = shutil.which("sysctl") or ("/usr/sbin/sysctl" if os.path.exists("/usr/sbin/sysctl") else "/sbin/sysctl")
+        proc = subprocess.run([sysctl_bin, "-e"] + sys.argv[1:], capture_output=True, text=True)
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+        ro_markers = ("read-only file system", "permission denied", "operation not permitted", "no such file or directory")
+        ro_errnos = {errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOENT}
+        trans = str.maketrans({".": "/", "/": "."})
+        key_re = re.compile(r'setting key "([^"]+)":\s*invalid argument', re.IGNORECASE)
+
+        def is_kernel_unwritable(key):
+            sys_path = "/proc/sys/" + key.translate(trans)
+            try:
+                fd = os.open(sys_path, os.O_WRONLY)
+            except OSError as exc:
+                return exc.errno in ro_errnos
+            os.close(fd)
+            return False
+
+        stderr_lines = [ln for ln in (proc.stderr or "").splitlines() if ln.strip()]
+        if proc.returncode != 0:
+            if not stderr_lines:
+                sys.exit(proc.returncode)
+            bad_lines = []
+            for line in stderr_lines:
+                if any(m in line.lower() for m in ro_markers):
+                    continue
+                match = key_re.search(line)
+                if match and is_kernel_unwritable(match.group(1)):
+                    continue
+                bad_lines.append(line)
+            if bad_lines:
+                sys.stderr.write("\n".join(bad_lines) + "\n")
+                sys.exit(proc.returncode)
+      - "--system"
   changed_when: true
-  failed_when:
-    - _linux_tune_sysctl_reload.rc != 0
-    - >-
-      (
-        _linux_tune_sysctl_reload.stderr_lines
-        | map('lower')
-        | reject('search', 'read-only file system|permission denied|operation not permitted|no such file or directory')
-        | reject('search', 'setting key "net\.netfilter\.nf_conntrack_max": invalid argument')
-        | list
-        | length
-      ) > 0
   listen: "reload system sysctl"
   when:
     - linux_tune_sysctl_apply | bool
@@ -46,23 +73,46 @@
 - name: Re-apply managed sysctl drop-in after system reload (non-strict)
   ansible.builtin.command:
     argv:
-      - sysctl
-      - -e
-      - -p
+      - "{{ ansible_facts['python']['executable'] }}"
+      - "-c"
+      - |
+        import errno, os, re, shutil, subprocess, sys
+        sysctl_bin = shutil.which("sysctl") or ("/usr/sbin/sysctl" if os.path.exists("/usr/sbin/sysctl") else "/sbin/sysctl")
+        proc = subprocess.run([sysctl_bin, "-e"] + sys.argv[1:], capture_output=True, text=True)
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+        ro_markers = ("read-only file system", "permission denied", "operation not permitted", "no such file or directory")
+        ro_errnos = {errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOENT}
+        trans = str.maketrans({".": "/", "/": "."})
+        key_re = re.compile(r'setting key "([^"]+)":\s*invalid argument', re.IGNORECASE)
+
+        def is_kernel_unwritable(key):
+            sys_path = "/proc/sys/" + key.translate(trans)
+            try:
+                fd = os.open(sys_path, os.O_WRONLY)
+            except OSError as exc:
+                return exc.errno in ro_errnos
+            os.close(fd)
+            return False
+
+        stderr_lines = [ln for ln in (proc.stderr or "").splitlines() if ln.strip()]
+        if proc.returncode != 0:
+            if not stderr_lines:
+                sys.exit(proc.returncode)
+            bad_lines = []
+            for line in stderr_lines:
+                if any(m in line.lower() for m in ro_markers):
+                    continue
+                match = key_re.search(line)
+                if match and is_kernel_unwritable(match.group(1)):
+                    continue
+                bad_lines.append(line)
+            if bad_lines:
+                sys.stderr.write("\n".join(bad_lines) + "\n")
+                sys.exit(proc.returncode)
+      - "-p"
       - "{{ linux_tune_sysctl_file }}"
-  register: _linux_tune_sysctl_dropin_reload
   changed_when: true
-  failed_when:
-    - _linux_tune_sysctl_dropin_reload.rc != 0
-    - >-
-      (
-        _linux_tune_sysctl_dropin_reload.stderr_lines
-        | map('lower')
-        | reject('search', 'read-only file system|permission denied|operation not permitted|no such file or directory')
-        | reject('search', 'setting key "net\.netfilter\.nf_conntrack_max": invalid argument')
-        | list
-        | length
-      ) > 0
   listen: "reload system sysctl"
   when:
     - linux_tune_sysctl_enabled | bool
