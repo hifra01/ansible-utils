@@ -75,6 +75,7 @@ and respect `.specify/memory/constitution.md` as the governing project principle
 | `docker` | Docker CE/EE repo, install, `daemon.json`, docker group users, Compose stacks (`/srv/<name>`) | Debian, RedHat |
 | `fluentbit` | Fluent Bit log processor (Laravel multiline, Nginx access/error, systemd, Graylog/Loki) | Debian, RedHat |
 | `frankenphp` | FrankenPHP application server (Caddy + PHP-ZTS, extensions, Caddyfile, Laravel Octane) | Debian, RedHat |
+| `linux_tune` | Kernel sysctl tuning (`fs`, `vm`, TCP/IP, buffers, `nf_conntrack`) and PAM limits (`nproc`, `nofile`) | Debian, RedHat |
 | `linux_users` | Users/groups/SSH keys/sudo from a catalog + selection list | Debian, RedHat |
 | `nginx` | Nginx + hardened config, dynamic sites (static/proxy/php), Cloudflare IP filter | Debian, RedHat |
 | `nginx_exporter` | Prometheus NGINX Exporter (binary, systemd service, stub_status/NGINX Plus, web security) | Debian, RedHat |

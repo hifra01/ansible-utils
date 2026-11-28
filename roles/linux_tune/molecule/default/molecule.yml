@@ -1,0 +1,27 @@
+---
+dependency:
+  name: galaxy
+driver:
+  name: docker
+platforms:
+  - name: ${MOLECULE_INSTANCE_NAME:-instance}
+    image: ${MOLECULE_DISTRO:-geerlingguy/docker-ubuntu2404-ansible}
+    # Remount host-global /proc/sys/fs read-only in container mntns before systemd PID 1
+    # runs bump_file_max_and_nr_open() (INT64_MAX), preventing parallel worker races.
+    command: '/bin/sh -c "mount --bind /proc/sys/fs /proc/sys/fs && mount -o remount,ro,bind /proc/sys/fs && exec /sbin/init"'
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      become_method: su
+  inventory:
+    host_vars:
+      localhost:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+verifier:
+  name: ansible

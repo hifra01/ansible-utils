@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MIT-0
+---
+# handlers file for linux_tune
+
+- name: Reload system sysctl configurations (strict)
+  ansible.builtin.command: sysctl --system
+  changed_when: true
+  listen: "reload system sysctl"
+  when:
+    - linux_tune_sysctl_apply | bool
+    - linux_tune_sysctl_strict | bool
+
+- name: Reload system sysctl configurations (non-strict)
+  ansible.builtin.command: sysctl -e --system
+  register: _linux_tune_sysctl_reload
+  changed_when: true
+  failed_when:
+    - _linux_tune_sysctl_reload.rc != 0
+    - >-
+      (
+        _linux_tune_sysctl_reload.stderr_lines
+        | map('lower')
+        | reject('search', 'read-only file system|permission denied|operation not permitted|no such file or directory')
+        | reject('search', 'setting key "net\.netfilter\.nf_conntrack_max": invalid argument')
+        | list
+        | length
+      ) > 0
+  listen: "reload system sysctl"
+  when:
+    - linux_tune_sysctl_apply | bool
+    - not (linux_tune_sysctl_strict | bool)
+
+- name: Re-apply managed sysctl drop-in after system reload (strict)
+  ansible.builtin.command:
+    argv:
+      - sysctl
+      - -p
+      - "{{ linux_tune_sysctl_file }}"
+  changed_when: true
+  listen: "reload system sysctl"
+  when:
+    - linux_tune_sysctl_enabled | bool
+    - linux_tune_sysctl_apply | bool
+    - linux_tune_sysctl_strict | bool
+
+- name: Re-apply managed sysctl drop-in after system reload (non-strict)
+  ansible.builtin.command:
+    argv:
+      - sysctl
+      - -e
+      - -p
+      - "{{ linux_tune_sysctl_file }}"
+  register: _linux_tune_sysctl_dropin_reload
+  changed_when: true
+  failed_when:
+    - _linux_tune_sysctl_dropin_reload.rc != 0
+    - >-
+      (
+        _linux_tune_sysctl_dropin_reload.stderr_lines
+        | map('lower')
+        | reject('search', 'read-only file system|permission denied|operation not permitted|no such file or directory')
+        | reject('search', 'setting key "net\.netfilter\.nf_conntrack_max": invalid argument')
+        | list
+        | length
+      ) > 0
+  listen: "reload system sysctl"
+  when:
+    - linux_tune_sysctl_enabled | bool
+    - linux_tune_sysctl_apply | bool
+    - not (linux_tune_sysctl_strict | bool)

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for linux_tune
+
+- name: Validate supported platform
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] in ['Debian', 'RedHat']
+    fail_msg: "This role only supports Debian and RedHat family systems."
+
+- name: Load OS-specific variables
+  ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+
+- name: Validate role configuration and build effective tuning maps
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Install required kernel tuning and PAM packages
+  ansible.builtin.include_tasks: packages.yml
+  when: (linux_tune_sysctl_enabled | bool) or (linux_tune_limits_enabled | bool)
+
+- name: Configure kernel sysctl and conntrack tuning
+  ansible.builtin.include_tasks: sysctl.yml
+
+- name: Configure PAM resource limits
+  ansible.builtin.include_tasks: limits.yml
+
+- name: Flush pending sysctl reload handlers
+  ansible.builtin.meta: flush_handlers
+  when: linux_tune_sysctl_apply | bool

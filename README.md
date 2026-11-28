@@ -18,6 +18,7 @@ Each role has its own `README.md` documenting variables, defaults, and playbook 
 | [`docker`](roles/docker/README.md) | Docker CE/EE repository, installation, `daemon.json`, user groups, and Compose stacks | Debian, RedHat |
 | [`fluentbit`](roles/fluentbit/README.md) | Fluent Bit log processor (Laravel multiline, Nginx, systemd, Graylog/Loki) | Debian, RedHat |
 | [`frankenphp`](roles/frankenphp/README.md) | FrankenPHP application server (Caddy + PHP-ZTS, extensions, Caddyfile, Laravel Octane) | Debian, RedHat |
+| [`linux_tune`](roles/linux_tune/README.md) | Kernel sysctl tuning (`fs`, `vm`, TCP/IP, buffers, `nf_conntrack`) and PAM limits (`nproc`, `nofile`) | Debian, RedHat |
 | [`linux_users`](roles/linux_users/README.md) | Manage Linux users, groups, SSH keys, and sudo privileges from a catalog | Debian, RedHat |
 | [`nginx`](roles/nginx/README.md) | Nginx with hardened config, dynamic sites (static/proxy/PHP), and Cloudflare IP filtering | Debian, RedHat |
 | [`nginx_exporter`](roles/nginx_exporter/README.md) | Prometheus NGINX Exporter (`stub_status` / NGINX Plus, systemd service, web security) | Debian, RedHat |

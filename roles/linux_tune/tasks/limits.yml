@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT-0
+---
+# PAM resource limits management for linux_tune
+
+- name: Configure PAM resource limits drop-in when enabled
+  when: linux_tune_limits_enabled | bool
+  block:
+    - name: Ensure PAM limits.d directory exists
+      ansible.builtin.file:
+        path: "{{ linux_tune_limits_file | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Render PAM resource limits drop-in configuration
+      ansible.builtin.template:
+        src: limits.conf.j2
+        dest: "{{ linux_tune_limits_file }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+- name: Remove managed PAM resource limits drop-in when disabled
+  ansible.builtin.file:
+    path: "{{ linux_tune_limits_file }}"
+    state: absent
+  when: not (linux_tune_limits_enabled | bool)

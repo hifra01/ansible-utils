@@ -1,0 +1,61 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install Python 3.9 on RHEL/Rocky 8
+      ansible.builtin.raw: |
+        if [ -f /etc/redhat-release ] && grep -q 'release 8' /etc/redhat-release; then
+          command -v python3.9 >/dev/null 2>&1 || dnf install -y python39
+        fi
+      changed_when: false
+
+    - name: Gather minimal facts after Python bootstrap
+      ansible.builtin.setup:
+        gather_subset:
+          - min
+
+    - name: Ensure sysctl.d and security directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /etc/sysctl.d
+        - /etc/security
+
+    - name: Seed vendor /etc/sysctl.conf marker and baseline entry
+      ansible.builtin.lineinfile:
+        path: /etc/sysctl.conf
+        line: "{{ item }}"
+        create: true
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - "# molecule-vendor-sysctl-marker"
+        - "net.ipv4.tcp_fin_timeout = 45"
+
+    - name: Check whether /etc/sysctl.d/99-sysctl.conf exists
+      ansible.builtin.stat:
+        path: /etc/sysctl.d/99-sysctl.conf
+      register: _linux_tune_prepare_99_sysctl
+
+    - name: Ensure /etc/sysctl.d/99-sysctl.conf links to ../sysctl.conf when absent
+      ansible.builtin.file:
+        src: ../sysctl.conf
+        dest: /etc/sysctl.d/99-sysctl.conf
+        state: link
+        force: false
+      when: not _linux_tune_prepare_99_sysctl.stat.exists
+
+    - name: Seed vendor /etc/security/limits.conf marker
+      ansible.builtin.lineinfile:
+        path: /etc/security/limits.conf
+        line: "# molecule-vendor-limits-marker"
+        create: true
+        owner: root
+        group: root
+        mode: '0644'

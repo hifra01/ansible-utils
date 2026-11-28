@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT-0
+---
+galaxy_info:
+  author: Hilman F. Rakhmad
+  description: Ansible role to tune Linux kernel sysctl parameters and PAM user/process resource limits for high-traffic servers.
+  company: hifra.dev
+  license: MIT
+  min_ansible_version: "2.21.0"
+
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: EL
+      versions:
+        - "8"
+        - "9"
+
+  galaxy_tags:
+    - linux
+    - sysctl
+    - tuning
+    - limits
+    - performance
+    - kernel
+    - network
+
+dependencies: []

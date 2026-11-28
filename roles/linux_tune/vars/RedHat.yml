@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT-0
+---
+# vars file for linux_tune (RedHat family)
+
+linux_tune_sysctl_packages:
+  - procps-ng
+  - kmod
+
+linux_tune_limits_packages:
+  - pam
