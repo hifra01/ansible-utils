@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for percona_postgresql package installation
+
+- name: Check whether PG_VERSION exists before package installation
+  ansible.builtin.stat:
+    path: "{{ percona_postgresql_data_dir }}/PG_VERSION"
+  register: _percona_postgresql_preinstall_pgversion_stat
+
+- name: Build list of Percona PostgreSQL packages to install
+  ansible.builtin.set_fact:
+    _percona_postgresql_install_packages: >-
+      {{
+        percona_postgresql_packages
+        + ([percona_postgresql_pg_stat_monitor_package] if (percona_postgresql_pg_stat_monitor_enabled | bool) else [])
+        + percona_postgresql_extra_packages
+      }}
+
+- name: Install Percona Distribution for PostgreSQL packages
+  ansible.builtin.package:
+    name: "{{ _percona_postgresql_install_packages }}"
+    state: "{{ percona_postgresql_package_state }}"
+  register: _percona_postgresql_pkg_install

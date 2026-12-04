@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT-0
+---
+# vars file for percona_postgresql (RedHat family)
+
+_percona_postgresql_major: "{{ (percona_postgresql_version | string) | regex_replace('^ppg-', '') }}"
+
+percona_postgresql_prerequisite_packages:
+  - ca-certificates
+  - gnupg2
+
+percona_postgresql_packages:
+  - "percona-postgresql{{ _percona_postgresql_major }}-server"
+  - "percona-postgresql{{ _percona_postgresql_major }}"
+  - "percona-postgresql{{ _percona_postgresql_major }}-contrib"
+
+percona_postgresql_pg_stat_monitor_package: "percona-pg_stat_monitor{{ _percona_postgresql_major }}"
+
+percona_postgresql_user: "postgres"
+percona_postgresql_group: "postgres"
+percona_postgresql_postgres_home: "/var/lib/pgsql"
+
+percona_postgresql_service_name: "postgresql-{{ _percona_postgresql_major }}"
+percona_postgresql_umbrella_service_name: ""
+
+percona_postgresql_bin_dir: "/usr/pgsql-{{ _percona_postgresql_major }}/bin"
+percona_postgresql_data_dir: "/var/lib/pgsql/{{ _percona_postgresql_major }}/data"
+percona_postgresql_config_dir: "/var/lib/pgsql/{{ _percona_postgresql_major }}/data"
+percona_postgresql_main_config_file: "/var/lib/pgsql/{{ _percona_postgresql_major }}/data/postgresql.conf"
+percona_postgresql_dropin_dir: "/var/lib/pgsql/{{ _percona_postgresql_major }}/data/conf.d"
+percona_postgresql_dropin_config_file: "/var/lib/pgsql/{{ _percona_postgresql_major }}/data/conf.d/99-percona-managed.conf"
+percona_postgresql_hba_file: "/var/lib/pgsql/{{ _percona_postgresql_major }}/data/pg_hba.conf"
+percona_postgresql_socket_dir: "/var/run/postgresql"

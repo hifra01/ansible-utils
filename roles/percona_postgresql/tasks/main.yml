@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for percona_postgresql
+
+- name: Validate supported platform
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] in ['Debian', 'RedHat']
+    fail_msg: "This role only supports Debian and RedHat family systems."
+
+- name: Load OS-specific variables
+  ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+
+- name: Validate role input parameters
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Configure Percona repository for target OS family
+  ansible.builtin.include_tasks: "setup-{{ ansible_facts['os_family'] }}.yml"
+
+- name: Install Percona Distribution for PostgreSQL packages
+  ansible.builtin.include_tasks: install.yml
+
+- name: Initialize or validate PostgreSQL cluster state
+  ansible.builtin.include_tasks: cluster.yml
+
+- name: Configure PostgreSQL settings, access rules, and service state
+  ansible.builtin.include_tasks: configure.yml
+
+- name: Manage primary users, databases, and replication
+  when: percona_postgresql_role == 'primary'
+  block:
+    - name: Manage PostgreSQL users and superuser password
+      ansible.builtin.include_tasks: users.yml
+
+    - name: Manage PostgreSQL databases, extensions, and privileges
+      ansible.builtin.include_tasks: databases.yml
+
+    - name: Manage primary replication user and physical replication slots
+      ansible.builtin.include_tasks: replication.yml

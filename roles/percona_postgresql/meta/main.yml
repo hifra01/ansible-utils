@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT-0
+---
+galaxy_info:
+  author: Hilman F. Rakhmad
+  description: Ansible role to install and manage Percona Distribution for PostgreSQL with hardware auto-tuning and streaming replication.
+  company: hifra.dev
+  license: MIT
+  min_ansible_version: "2.21.0"
+
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+        - resolute
+    - name: EL
+      versions:
+        - "8"
+        - "9"
+        - "10"
+
+  galaxy_tags:
+    - database
+    - postgresql
+    - postgres
+    - percona
+    - replication
+    - clustering
+
+dependencies: []

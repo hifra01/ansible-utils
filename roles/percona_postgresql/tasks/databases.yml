@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for percona_postgresql database, extension, and privilege management
+
+- name: Ensure pg_stat_monitor extension is enabled in postgres database when requested
+  when: percona_postgresql_pg_stat_monitor_enabled | bool
+  block:
+    - name: Check if pg_stat_monitor extension exists in postgres database
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+          -c "SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = 'pg_stat_monitor';"
+      register: _percona_postgresql_pgsm_ext_check
+      changed_when: false
+
+    - name: Create pg_stat_monitor extension in postgres database
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+          -c "CREATE EXTENSION IF NOT EXISTS pg_stat_monitor;"
+      when: (_percona_postgresql_pgsm_ext_check.stdout | trim | int) == 0
+      changed_when: true
+
+- name: Reconcile declarative PostgreSQL databases and extensions
+  ansible.builtin.command:
+    cmd: "{{ ansible_facts['python']['executable'] }} -"
+    stdin: |
+      import json, os, subprocess
+
+      db_cfg = json.loads(os.environ['_PG_DB_CFG'])
+      pg_user = os.environ['_PG_OS_USER']
+      bin_dir = os.environ['_PG_BIN_DIR']
+
+      name = db_cfg['name']
+      state = db_cfg.get('state', 'present')
+      owner = db_cfg.get('owner', 'postgres')
+      encoding = db_cfg.get('encoding', 'UTF8')
+      lc_collate = db_cfg.get('lc_collate', 'C.UTF-8')
+      lc_ctype = db_cfg.get('lc_ctype', 'C.UTF-8')
+      template = db_cfg.get('template', 'template0')
+      extensions = db_cfg.get('extensions', []) or []
+
+      def run_psql(db_name, sql, variables=None):
+          cmd = ['runuser', '-u', pg_user, '--', os.path.join(bin_dir, 'psql'), '-XAtq', '-v', 'ON_ERROR_STOP=1', '-d', db_name]
+          if variables:
+              for k, v in variables.items():
+                  cmd.extend(['-v', f'{k}={v}'])
+          res = subprocess.run(cmd, input=sql, text=True, capture_output=True, check=True)
+          return res.stdout.strip()
+
+      curr_owner = run_psql(
+          'postgres',
+          "SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_catalog.pg_database WHERE datname = :'dbname';",
+          {'dbname': name},
+      )
+
+      changed = False
+      if state == 'absent':
+          if curr_owner:
+              run_psql('postgres', 'DROP DATABASE IF EXISTS :"dbname" WITH (FORCE);', {'dbname': name})
+              changed = True
+          print('CHANGED' if changed else 'OK')
+          raise SystemExit(0)
+
+      if not curr_owner:
+          run_psql(
+              'postgres',
+              (
+                  'CREATE DATABASE :"dbname" '
+                  'WITH OWNER :"dbowner" '
+                  "ENCODING :'dbenc' "
+                  "LC_COLLATE :'dblccol' "
+                  "LC_CTYPE :'dblccty' "
+                  'TEMPLATE :"dbtpl";'
+              ),
+              {
+                  'dbname': name,
+                  'dbowner': owner,
+                  'dbenc': encoding,
+                  'dblccol': lc_collate,
+                  'dblccty': lc_ctype,
+                  'dbtpl': template,
+              },
+          )
+          changed = True
+      elif curr_owner != owner:
+          run_psql('postgres', 'ALTER DATABASE :"dbname" OWNER TO :"dbowner";', {'dbname': name, 'dbowner': owner})
+          changed = True
+
+      for ext in extensions:
+          ext_exists = run_psql(
+              name,
+              "SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = :'extname';",
+              {'extname': ext},
+          )
+          if int(ext_exists or '0') == 0:
+              run_psql(name, 'CREATE EXTENSION IF NOT EXISTS :"extname";', {'extname': ext})
+              changed = True
+
+      print('CHANGED' if changed else 'OK')
+  environment:
+    _PG_DB_CFG: "{{ percona_postgresql_db | to_json }}"
+    _PG_OS_USER: "{{ percona_postgresql_user }}"
+    _PG_BIN_DIR: "{{ percona_postgresql_bin_dir }}"
+  register: _percona_postgresql_db_reconcile
+  changed_when: (_percona_postgresql_db_reconcile.stdout | trim) == 'CHANGED'
+  loop: "{{ percona_postgresql_databases }}"
+  loop_control:
+    loop_var: percona_postgresql_db
+    label: "{{ percona_postgresql_db.name }}"
+
+- name: Reconcile database and schema privileges for declarative users
+  ansible.builtin.command:
+    cmd: "{{ ansible_facts['python']['executable'] }} -"
+    stdin: |
+      import json, os, subprocess
+
+      user_cfg = json.loads(os.environ['_PG_USER_CFG'])
+      pg_user = os.environ['_PG_OS_USER']
+      bin_dir = os.environ['_PG_BIN_DIR']
+
+      if user_cfg.get('state', 'present') == 'absent':
+          print('OK')
+          raise SystemExit(0)
+
+      role_name = user_cfg['name']
+      priv_specs = user_cfg.get('privs', []) or []
+      if not priv_specs:
+          print('OK')
+          raise SystemExit(0)
+
+      def run_psql(db_name, sql, variables=None):
+          cmd = ['runuser', '-u', pg_user, '--', os.path.join(bin_dir, 'psql'), '-XAtq', '-v', 'ON_ERROR_STOP=1', '-d', db_name]
+          if variables:
+              for k, v in variables.items():
+                  cmd.extend(['-v', f'{k}={v}'])
+          res = subprocess.run(cmd, input=sql, text=True, capture_output=True, check=True)
+          return res.stdout.strip()
+
+      changed = False
+      for spec in priv_specs:
+          db_name = spec['db']
+          db_privs_raw = spec.get('privs', '') or ''
+          schema_privs_raw = spec.get('schema_privs', '') or ''
+
+          if db_privs_raw:
+              if db_privs_raw.strip().upper() in ('ALL', 'ALL PRIVILEGES'):
+                  check_list = ['CREATE', 'CONNECT', 'TEMPORARY']
+                  grant_token = 'ALL'
+              else:
+                  check_list = [p.strip().upper() for p in db_privs_raw.split(',') if p.strip()]
+                  grant_token = ', '.join(check_list)
+              if check_list:
+                  conds = ' AND '.join(
+                      f"pg_catalog.has_database_privilege(:'rname', :'dbname', '{p}')" for p in check_list
+                  )
+                  has_all = run_psql('postgres', f'SELECT ({conds});', {'rname': role_name, 'dbname': db_name})
+                  if has_all != 't':
+                      run_psql('postgres', f'GRANT {grant_token} ON DATABASE :"dbname" TO :"rname";', {'rname': role_name, 'dbname': db_name})
+                      changed = True
+
+          if schema_privs_raw:
+              if schema_privs_raw.strip().upper() in ('ALL', 'ALL PRIVILEGES'):
+                  check_list = ['CREATE', 'USAGE']
+                  grant_token = 'ALL'
+              else:
+                  check_list = [p.strip().upper() for p in schema_privs_raw.split(',') if p.strip()]
+                  grant_token = ', '.join(check_list)
+              if check_list:
+                  conds = ' AND '.join(
+                      f"pg_catalog.has_schema_privilege(:'rname', 'public', '{p}')" for p in check_list
+                  )
+                  has_all = run_psql(db_name, f'SELECT ({conds});', {'rname': role_name})
+                  if has_all != 't':
+                      run_psql(db_name, f'GRANT {grant_token} ON SCHEMA public TO :"rname";', {'rname': role_name})
+                      changed = True
+
+      print('CHANGED' if changed else 'OK')
+  environment:
+    _PG_USER_CFG: "{{ percona_postgresql_user_priv_item | to_json }}"
+    _PG_OS_USER: "{{ percona_postgresql_user }}"
+    _PG_BIN_DIR: "{{ percona_postgresql_bin_dir }}"
+  register: _percona_postgresql_privs_reconcile
+  changed_when: (_percona_postgresql_privs_reconcile.stdout | trim) == 'CHANGED'
+  loop: "{{ percona_postgresql_users }}"
+  loop_control:
+    loop_var: percona_postgresql_user_priv_item
+    label: "{{ percona_postgresql_user_priv_item.name }}"
+  when:
+    - percona_postgresql_user_priv_item.state | default('present') == 'present'
+    - percona_postgresql_user_priv_item.privs | default([]) | length > 0

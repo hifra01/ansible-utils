@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: MIT-0
+---
+# handlers file for percona_postgresql
+
+- name: Validate PostgreSQL configuration syntax offline
+  ansible.builtin.command:
+    cmd: >-
+      runuser -u {{ percona_postgresql_user }} --
+      {{ percona_postgresql_bin_dir }}/postgres
+      -D {{ percona_postgresql_data_dir }}
+      -c config_file={{ percona_postgresql_main_config_file }}
+      -C shared_buffers
+  changed_when: false
+  listen: "validate and apply postgresql config"
+
+- name: Reload PostgreSQL service for configuration changes
+  ansible.builtin.service:
+    name: "{{ percona_postgresql_service_name }}"
+    state: reloaded
+  listen: "validate and apply postgresql config"
+
+- name: Check pg_file_settings for parse errors
+  ansible.builtin.command:
+    cmd: >-
+      runuser -u {{ percona_postgresql_user }} --
+      {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+      -c "SELECT count(*) FROM pg_catalog.pg_file_settings WHERE error IS NOT NULL;"
+  register: _percona_postgresql_file_settings_errors
+  changed_when: false
+  when: not (percona_postgresql_role == 'replica' and not (percona_postgresql_hot_standby | bool))
+  listen: "validate and apply postgresql config"
+
+- name: Assert zero pg_file_settings errors
+  ansible.builtin.assert:
+    that:
+      - (_percona_postgresql_file_settings_errors.stdout | trim | int) == 0
+    fail_msg: "PostgreSQL reported configuration errors in pg_file_settings."
+  when: not (percona_postgresql_role == 'replica' and not (percona_postgresql_hot_standby | bool))
+  listen: "validate and apply postgresql config"
+
+- name: Check pg_hba_file_rules for parse errors after config reload
+  ansible.builtin.command:
+    cmd: >-
+      runuser -u {{ percona_postgresql_user }} --
+      {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+      -c "SELECT count(*) FROM pg_catalog.pg_hba_file_rules WHERE error IS NOT NULL;"
+  register: _percona_postgresql_hba_errors_after_config
+  changed_when: false
+  when: not (percona_postgresql_role == 'replica' and not (percona_postgresql_hot_standby | bool))
+  listen: "validate and apply postgresql config"
+
+- name: Assert zero pg_hba_file_rules errors after config reload
+  ansible.builtin.assert:
+    that:
+      - (_percona_postgresql_hba_errors_after_config.stdout | trim | int) == 0
+    fail_msg: "PostgreSQL reported errors in pg_hba_file_rules."
+  when: not (percona_postgresql_role == 'replica' and not (percona_postgresql_hot_standby | bool))
+  listen: "validate and apply postgresql config"
+
+- name: Query whether PostgreSQL has pending_restart parameters
+  ansible.builtin.command:
+    cmd: >-
+      runuser -u {{ percona_postgresql_user }} --
+      {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+      -c "SELECT count(*) FROM pg_catalog.pg_settings WHERE pending_restart;"
+  register: _percona_postgresql_pending_restart
+  changed_when: false
+  when: not (percona_postgresql_role == 'replica' and not (percona_postgresql_hot_standby | bool))
+  listen: "validate and apply postgresql config"
+
+- name: Restart PostgreSQL service when pending_restart parameters exist
+  ansible.builtin.service:
+    name: "{{ percona_postgresql_service_name }}"
+    state: restarted
+  when:
+    - not (percona_postgresql_role == 'replica' and not (percona_postgresql_hot_standby | bool))
+    - (_percona_postgresql_pending_restart.stdout | trim | int) > 0
+  listen: "validate and apply postgresql config"
+
+- name: Reload PostgreSQL service for HBA changes
+  ansible.builtin.service:
+    name: "{{ percona_postgresql_service_name }}"
+    state: reloaded
+  listen: "reload postgresql"
+
+- name: Check pg_hba_file_rules for parse errors after HBA reload
+  ansible.builtin.command:
+    cmd: >-
+      runuser -u {{ percona_postgresql_user }} --
+      {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+      -c "SELECT count(*) FROM pg_catalog.pg_hba_file_rules WHERE error IS NOT NULL;"
+  register: _percona_postgresql_hba_errors
+  changed_when: false
+  when: not (percona_postgresql_role == 'replica' and not (percona_postgresql_hot_standby | bool))
+  listen: "reload postgresql"
+
+- name: Assert zero pg_hba_file_rules errors after HBA reload
+  ansible.builtin.assert:
+    that:
+      - (_percona_postgresql_hba_errors.stdout | trim | int) == 0
+    fail_msg: "PostgreSQL reported errors in pg_hba.conf (pg_hba_file_rules)."
+  when: not (percona_postgresql_role == 'replica' and not (percona_postgresql_hot_standby | bool))
+  listen: "reload postgresql"

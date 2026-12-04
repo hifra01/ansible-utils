@@ -1,0 +1,71 @@
+---
+- name: Gather facts across primary and replica nodes
+  hosts: all
+  gather_facts: true
+
+- name: Converge Percona PostgreSQL Primary
+  hosts: pg_primary
+  tasks:
+    - name: Include hifra01.utils.percona_postgresql on primary
+      ansible.builtin.include_role:
+        name: hifra01.utils.percona_postgresql
+      vars:
+        percona_postgresql_role: "primary"
+        percona_postgresql_postgres_password: "TestPgAdmin!123"
+        percona_postgresql_tune_workload: "oltp"
+        percona_postgresql_tune_storage_type: "ssd"
+        percona_postgresql_tune_total_memory_mb: 1024
+        percona_postgresql_tune_cpu_cores: 2
+        percona_postgresql_max_connections: 100
+        percona_postgresql_pg_stat_monitor_enabled: true
+        percona_postgresql_client_cidrs:
+          - "127.0.0.1/32"
+        percona_postgresql_hba_entries:
+          - type: "host"
+            database: "app_db"
+            user: "app_user"
+            address: "127.0.0.1/32"
+            auth_method: "scram-sha-256"
+        percona_postgresql_replication_user: "replicator"
+        percona_postgresql_replication_password: "ReplPassword!123"
+        percona_postgresql_replication_client_cidrs:
+          - "{{ hostvars[groups['pg_replica'][0]]['ansible_facts']['default_ipv4']['address'] }}/32"
+        percona_postgresql_replication_slots:
+          - "replica_slot_1"
+        percona_postgresql_databases:
+          - name: "app_db"
+            owner: "app_user"
+            extensions:
+              - "pg_trgm"
+        percona_postgresql_users:
+          - name: "app_user"
+            password: "AppUserPassword!123"
+            role_attr_flags: "LOGIN"
+            privs:
+              - db: "app_db"
+                privs: "ALL"
+                schema_privs: "ALL"
+        percona_postgresql_extra_config:
+          log_min_duration_statement: 500
+
+- name: Converge Percona PostgreSQL Replica
+  hosts: pg_replica
+  tasks:
+    - name: Include hifra01.utils.percona_postgresql on replica
+      ansible.builtin.include_role:
+        name: hifra01.utils.percona_postgresql
+      vars:
+        percona_postgresql_role: "replica"
+        percona_postgresql_primary_host: "{{ hostvars[groups['pg_primary'][0]]['ansible_facts']['default_ipv4']['address'] }}"
+        percona_postgresql_primary_port: 5432
+        percona_postgresql_primary_slot_name: "replica_slot_1"
+        percona_postgresql_replication_user: "replicator"
+        percona_postgresql_replication_password: "ReplPassword!123"
+        percona_postgresql_tune_workload: "oltp"
+        percona_postgresql_tune_storage_type: "ssd"
+        percona_postgresql_tune_total_memory_mb: 1024
+        percona_postgresql_tune_cpu_cores: 2
+        percona_postgresql_max_connections: 100
+        percona_postgresql_pg_stat_monitor_enabled: true
+        percona_postgresql_extra_config:
+          log_min_duration_statement: 500

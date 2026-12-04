@@ -1,0 +1,246 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for percona_postgresql superuser and role management
+
+- name: Ensure postgres superuser password matches desired secret when specified
+  when: percona_postgresql_postgres_password | length > 0
+  block:
+    - name: Query current password verifier for postgres superuser
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+          -c "SELECT COALESCE(rolpassword, '') FROM pg_catalog.pg_authid WHERE rolname = 'postgres';"
+      register: _percona_postgresql_pg_authid_query
+      changed_when: false
+      no_log: true
+
+    - name: Verify or compute password verifier for postgres superuser
+      ansible.builtin.command:
+        cmd: "{{ ansible_facts['python']['executable'] }} -"
+        stdin: |
+          import base64, hashlib, hmac, json, os, sys, unicodedata
+
+          password = os.environ['_PG_PASS']
+          current = os.environ['_PG_CURR']
+          enc = os.environ['_PG_ENC']
+          user = 'postgres'
+
+          def verify_scram(pw, stored):
+              if not stored.startswith('SCRAM-SHA-256$'):
+                  return False
+              try:
+                  rest = stored[len('SCRAM-SHA-256$'):]
+                  iter_salt, keys = rest.split('$', 1)
+                  iters_s, salt_b64 = iter_salt.split(':', 1)
+                  stored_b64, server_b64 = keys.split(':', 1)
+                  iters = int(iters_s)
+                  salt = base64.b64decode(salt_b64)
+                  pw_norm = unicodedata.normalize('NFKC', pw).encode('utf-8')
+                  salted = hashlib.pbkdf2_hmac('sha256', pw_norm, salt, iters)
+                  client_key = hmac.new(salted, b'Client Key', hashlib.sha256).digest()
+                  stored_key = hashlib.sha256(client_key).digest()
+                  server_key = hmac.new(salted, b'Server Key', hashlib.sha256).digest()
+                  return (
+                      hmac.compare_digest(base64.b64encode(stored_key).decode('ascii'), stored_b64)
+                      and hmac.compare_digest(base64.b64encode(server_key).decode('ascii'), server_b64)
+                  )
+              except Exception:
+                  return False
+
+          def make_scram(pw):
+              salt = os.urandom(16)
+              iters = 4096
+              pw_norm = unicodedata.normalize('NFKC', pw).encode('utf-8')
+              salted = hashlib.pbkdf2_hmac('sha256', pw_norm, salt, iters)
+              client_key = hmac.new(salted, b'Client Key', hashlib.sha256).digest()
+              stored_key = hashlib.sha256(client_key).digest()
+              server_key = hmac.new(salted, b'Server Key', hashlib.sha256).digest()
+              return 'SCRAM-SHA-256$%d:%s$%s:%s' % (
+                  iters,
+                  base64.b64encode(salt).decode('ascii'),
+                  base64.b64encode(stored_key).decode('ascii'),
+                  base64.b64encode(server_key).decode('ascii'),
+              )
+
+          def make_md5(pw, role):
+              return 'md5' + hashlib.md5((pw + role).encode('utf-8')).hexdigest()
+
+          if enc == 'scram-sha-256':
+              matches = verify_scram(password, current)
+              desired = current if matches else make_scram(password)
+          else:
+              desired = make_md5(password, user)
+              matches = hmac.compare_digest(current, desired)
+
+          print(json.dumps({'changed': not matches, 'verifier': desired}))
+      environment:
+        _PG_PASS: "{{ percona_postgresql_postgres_password }}"
+        _PG_CURR: "{{ _percona_postgresql_pg_authid_query.stdout | trim }}"
+        _PG_ENC: "{{ percona_postgresql_password_encryption }}"
+      register: _percona_postgresql_pg_pw_check
+      changed_when: false
+      no_log: true
+
+    - name: Update postgres superuser password when out of sync
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -v ON_ERROR_STOP=1 -d postgres
+        stdin: >-
+          ALTER ROLE postgres WITH PASSWORD '{{ (_percona_postgresql_pg_pw_check.stdout | from_json).verifier }}';
+      when: (_percona_postgresql_pg_pw_check.stdout | from_json).changed | bool
+      changed_when: true
+      no_log: true
+
+- name: Reconcile declarative PostgreSQL user roles
+  ansible.builtin.command:
+    cmd: "{{ ansible_facts['python']['executable'] }} -"
+    stdin: |
+      import base64, hashlib, hmac, json, os, subprocess, unicodedata
+
+      user_cfg = json.loads(os.environ['_PG_USER_CFG'])
+      enc = os.environ['_PG_ENC']
+      pg_user = os.environ['_PG_OS_USER']
+      bin_dir = os.environ['_PG_BIN_DIR']
+
+      name = user_cfg['name']
+      state = user_cfg.get('state', 'present')
+      password = user_cfg.get('password', '') or ''
+      raw_flags = user_cfg.get('role_attr_flags', 'LOGIN') or 'LOGIN'
+      flags = [f.strip().upper() for f in raw_flags.replace(',', ' ').split() if f.strip()]
+
+      def run_psql(sql, variables=None):
+          cmd = ['runuser', '-u', pg_user, '--', os.path.join(bin_dir, 'psql'), '-XAtq', '-v', 'ON_ERROR_STOP=1', '-d', 'postgres']
+          if variables:
+              for k, v in variables.items():
+                  cmd.extend(['-v', f'{k}={v}'])
+          res = subprocess.run(cmd, input=sql, text=True, capture_output=True, check=True)
+          return res.stdout.strip()
+
+      def verify_scram(pw, stored):
+          if not stored.startswith('SCRAM-SHA-256$'):
+              return False
+          try:
+              rest = stored[len('SCRAM-SHA-256$'):]
+              iter_salt, keys = rest.split('$', 1)
+              iters_s, salt_b64 = iter_salt.split(':', 1)
+              stored_b64, server_b64 = keys.split(':', 1)
+              iters = int(iters_s)
+              salt = base64.b64decode(salt_b64)
+              pw_norm = unicodedata.normalize('NFKC', pw).encode('utf-8')
+              salted = hashlib.pbkdf2_hmac('sha256', pw_norm, salt, iters)
+              client_key = hmac.new(salted, b'Client Key', hashlib.sha256).digest()
+              stored_key = hashlib.sha256(client_key).digest()
+              server_key = hmac.new(salted, b'Server Key', hashlib.sha256).digest()
+              return (
+                  hmac.compare_digest(base64.b64encode(stored_key).decode('ascii'), stored_b64)
+                  and hmac.compare_digest(base64.b64encode(server_key).decode('ascii'), server_b64)
+              )
+          except Exception:
+              return False
+
+      def make_scram(pw):
+          salt = os.urandom(16)
+          iters = 4096
+          pw_norm = unicodedata.normalize('NFKC', pw).encode('utf-8')
+          salted = hashlib.pbkdf2_hmac('sha256', pw_norm, salt, iters)
+          client_key = hmac.new(salted, b'Client Key', hashlib.sha256).digest()
+          stored_key = hashlib.sha256(client_key).digest()
+          server_key = hmac.new(salted, b'Server Key', hashlib.sha256).digest()
+          return 'SCRAM-SHA-256$%d:%s$%s:%s' % (
+              iters,
+              base64.b64encode(salt).decode('ascii'),
+              base64.b64encode(stored_key).decode('ascii'),
+              base64.b64encode(server_key).decode('ascii'),
+          )
+
+      def make_md5(pw, role):
+          return 'md5' + hashlib.md5((pw + role).encode('utf-8')).hexdigest()
+
+      info = run_psql(
+          """
+          SELECT r.rolsuper || '|' || r.rolinherit || '|' || r.rolcreaterole || '|' ||
+                 r.rolcreatedb || '|' || r.rolcanlogin || '|' || r.rolreplication || '|' ||
+                 r.rolbypassrls || '|' || COALESCE(a.rolpassword, '')
+          FROM pg_catalog.pg_roles r
+          LEFT JOIN pg_catalog.pg_authid a ON a.oid = r.oid
+          WHERE r.rolname = :'rname';
+          """,
+          {'rname': name},
+      )
+
+      if state == 'absent':
+          if info:
+              run_psql('DROP ROLE IF EXISTS :"rname";', {'rname': name})
+              print('CHANGED')
+          else:
+              print('OK')
+          raise SystemExit(0)
+
+      desired_verifier = None
+      if password:
+          if enc == 'scram-sha-256':
+              desired_verifier = make_scram(password)
+          else:
+              desired_verifier = make_md5(password, name)
+
+      flag_cols = {
+          'SUPERUSER': (0, 't'), 'NOSUPERUSER': (0, 'f'),
+          'INHERIT': (1, 't'), 'NOINHERIT': (1, 'f'),
+          'CREATEROLE': (2, 't'), 'NOCREATEROLE': (2, 'f'),
+          'CREATEDB': (3, 't'), 'NOCREATEDB': (3, 'f'),
+          'LOGIN': (4, 't'), 'NOLOGIN': (4, 'f'),
+          'REPLICATION': (5, 't'), 'NOREPLICATION': (5, 'f'),
+          'BYPASSRLS': (6, 't'), 'NOBYPASSRLS': (6, 'f'),
+      }
+
+      valid_flags = [f for f in flags if f in flag_cols]
+      flag_sql = ' '.join(valid_flags) if valid_flags else 'LOGIN'
+
+      if not info:
+          if desired_verifier:
+              run_psql(
+                  f'CREATE ROLE :"rname" WITH {flag_sql} PASSWORD :\'rpwd\';',
+                  {'rname': name, 'rpwd': desired_verifier},
+              )
+          else:
+              run_psql(f'CREATE ROLE :"rname" WITH {flag_sql};', {'rname': name})
+          print('CHANGED')
+          raise SystemExit(0)
+
+      parts = info.split('|', 7)
+      norm_parts = ['t' if p.strip().lower() in ('t', 'true') else 'f' for p in parts[:7]]
+      current_pw = parts[7]
+      needs_attr_update = any(norm_parts[flag_cols[f][0]] != flag_cols[f][1] for f in valid_flags)
+      needs_pw_update = False
+      if password:
+          if enc == 'scram-sha-256':
+              needs_pw_update = not verify_scram(password, current_pw)
+          else:
+              needs_pw_update = not hmac.compare_digest(current_pw, desired_verifier)
+
+      if needs_attr_update or needs_pw_update:
+          clauses = []
+          vars_map = {'rname': name}
+          if needs_attr_update:
+              clauses.append(flag_sql)
+          if needs_pw_update:
+              clauses.append("PASSWORD :'rpwd'")
+              vars_map['rpwd'] = desired_verifier
+          run_psql(f'ALTER ROLE :"rname" WITH {" ".join(clauses)};', vars_map)
+          print('CHANGED')
+      else:
+          print('OK')
+  environment:
+    _PG_USER_CFG: "{{ percona_postgresql_user_item | to_json }}"
+    _PG_ENC: "{{ percona_postgresql_password_encryption }}"
+    _PG_OS_USER: "{{ percona_postgresql_user }}"
+    _PG_BIN_DIR: "{{ percona_postgresql_bin_dir }}"
+  register: _percona_postgresql_user_reconcile
+  changed_when: (_percona_postgresql_user_reconcile.stdout | trim) == 'CHANGED'
+  loop: "{{ percona_postgresql_users }}"
+  loop_control:
+    loop_var: percona_postgresql_user_item
+    label: "{{ percona_postgresql_user_item.name }}"
+  no_log: true

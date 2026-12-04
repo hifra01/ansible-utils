@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for percona_postgresql cluster initialization, standby guard, and replica bootstrap
+
+- name: Check if PostgreSQL data directory is already initialized
+  ansible.builtin.stat:
+    path: "{{ percona_postgresql_data_dir }}/PG_VERSION"
+  register: _percona_postgresql_pgversion_stat
+
+- name: Check if standby.signal exists in PostgreSQL data directory
+  ansible.builtin.stat:
+    path: "{{ percona_postgresql_data_dir }}/standby.signal"
+  register: _percona_postgresql_standby_signal_stat
+
+- name: Manage primary cluster state and standby split-brain guard
+  when: percona_postgresql_role == 'primary'
+  block:
+    - name: Fail fast if standby.signal exists on primary without explicit promotion opt-in
+      ansible.builtin.fail:
+        msg: >-
+          Standby marker '{{ percona_postgresql_data_dir }}/standby.signal' exists while
+          percona_postgresql_role is 'primary' and percona_postgresql_promote_standby is false.
+          Set percona_postgresql_promote_standby: true to promote this standby or set
+          percona_postgresql_role: 'replica' to preserve standby operation.
+      when:
+        - _percona_postgresql_standby_signal_stat.stat.exists
+        - not (percona_postgresql_promote_standby | bool)
+
+    - name: Promote existing standby cluster to primary when opted in
+      when:
+        - _percona_postgresql_standby_signal_stat.stat.exists
+        - percona_postgresql_promote_standby | bool
+      block:
+        - name: Ensure PostgreSQL service is running prior to promotion
+          ansible.builtin.service:
+            name: "{{ percona_postgresql_service_name }}"
+            state: started
+
+        - name: Promote standby cluster using pg_ctl
+          ansible.builtin.command:
+            cmd: >-
+              runuser -u {{ percona_postgresql_user }} --
+              {{ percona_postgresql_bin_dir }}/pg_ctl
+              -D {{ percona_postgresql_data_dir }} promote -W
+          changed_when: true
+
+        - name: Wait until promoted cluster exits recovery mode
+          ansible.builtin.command:
+            cmd: >-
+              runuser -u {{ percona_postgresql_user }} --
+              {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+              -c "SELECT NOT pg_is_in_recovery();"
+          register: _percona_postgresql_promote_check
+          retries: 15
+          delay: 1
+          until:
+            - _percona_postgresql_promote_check.rc == 0
+            - (_percona_postgresql_promote_check.stdout | trim) == 't'
+          changed_when: false
+
+    - name: Ensure PostgreSQL data directory exists with secure ownership
+      ansible.builtin.file:
+        path: "{{ percona_postgresql_data_dir }}"
+        state: directory
+        owner: "{{ percona_postgresql_user }}"
+        group: "{{ percona_postgresql_group }}"
+        mode: '0700'
+      when: not _percona_postgresql_pgversion_stat.stat.exists
+
+    - name: Initialize uninitialized primary PostgreSQL cluster
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/initdb
+          -D {{ percona_postgresql_data_dir }}
+          --encoding=UTF8
+          --locale=C.UTF-8
+      when: not _percona_postgresql_pgversion_stat.stat.exists
+      changed_when: true
+
+- name: Manage replica .pgpass credentials and streaming base backup bootstrap
+  when: percona_postgresql_role == 'replica'
+  block:
+    - name: Deploy .pgpass credentials file for replication
+      ansible.builtin.template:
+        src: pgpass.j2
+        dest: "{{ percona_postgresql_postgres_home }}/.pgpass"
+        owner: "{{ percona_postgresql_user }}"
+        group: "{{ percona_postgresql_group }}"
+        mode: '0600'
+      no_log: true
+
+    - name: Bootstrap uninitialized or eligible replica via pg_basebackup
+      when: not _percona_postgresql_standby_signal_stat.stat.exists
+      block:
+        - name: Guard against overwriting pre-existing non-standby cluster on replica
+          ansible.builtin.assert:
+            that:
+              - >-
+                (not _percona_postgresql_pgversion_stat.stat.exists) or
+                (_percona_postgresql_pkg_install is changed and not _percona_postgresql_preinstall_pgversion_stat.stat.exists) or
+                (percona_postgresql_replica_force_reinit | bool)
+            fail_msg: >-
+              Existing non-standby PostgreSQL cluster detected at '{{ percona_postgresql_data_dir }}'
+              without standby.signal. Set percona_postgresql_replica_force_reinit: true to overwrite it.
+
+        - name: Stop local PostgreSQL service prior to pg_basebackup
+          ansible.builtin.service:
+            name: "{{ percona_postgresql_service_name }}"
+            state: stopped
+
+        - name: Clear existing data directory contents prior to pg_basebackup
+          ansible.builtin.file:
+            path: "{{ percona_postgresql_data_dir }}"
+            state: absent
+
+        - name: Recreate empty PostgreSQL data directory for pg_basebackup
+          ansible.builtin.file:
+            path: "{{ percona_postgresql_data_dir }}"
+            state: directory
+            owner: "{{ percona_postgresql_user }}"
+            group: "{{ percona_postgresql_group }}"
+            mode: '0700'
+
+        - name: Run pg_basebackup from primary host
+          ansible.builtin.command:
+            cmd: >-
+              runuser -u {{ percona_postgresql_user }} --
+              env PGPASSFILE={{ percona_postgresql_postgres_home }}/.pgpass
+              {{ percona_postgresql_bin_dir }}/pg_basebackup
+              -h {{ percona_postgresql_primary_host }}
+              -p {{ percona_postgresql_primary_port }}
+              -U {{ percona_postgresql_replication_user }}
+              -D {{ percona_postgresql_data_dir }}
+              -Fp -Xs -P --no-password
+              {{ ('-S ' ~ percona_postgresql_primary_slot_name) if (percona_postgresql_primary_slot_name | trim | length > 0) else '' }}
+          changed_when: true
+
+        - name: Create standby.signal marker in replica data directory
+          ansible.builtin.file:
+            path: "{{ percona_postgresql_data_dir }}/standby.signal"
+            state: touch
+            owner: "{{ percona_postgresql_user }}"
+            group: "{{ percona_postgresql_group }}"
+            mode: '0600'
+
+        - name: Check whether postgresql.conf exists after pg_basebackup on RedHat
+          ansible.builtin.stat:
+            path: "{{ percona_postgresql_main_config_file }}"
+          register: _percona_postgresql_postbackup_conf_stat
+          when: ansible_facts['os_family'] == 'RedHat'
+
+        - name: Ensure baseline postgresql.conf exists on RedHat replica backed up from Debian primary
+          ansible.builtin.copy:
+            dest: "{{ percona_postgresql_main_config_file }}"
+            owner: "{{ percona_postgresql_user }}"
+            group: "{{ percona_postgresql_group }}"
+            mode: '0600'
+            content: |
+              # Baseline postgresql.conf generated for RedHat replica
+              include_dir = 'conf.d'
+          when:
+            - ansible_facts['os_family'] == 'RedHat'
+            - not _percona_postgresql_postbackup_conf_stat.stat.exists

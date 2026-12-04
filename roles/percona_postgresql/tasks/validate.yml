@@ -1,0 +1,172 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for percona_postgresql pre-flight input validation
+
+- name: Validate core role parameters
+  ansible.builtin.assert:
+    that:
+      - percona_postgresql_version | string in ['18', '17', '16', 'ppg-18', 'ppg-17', 'ppg-16']
+      - percona_postgresql_role in ['primary', 'replica']
+      - percona_postgresql_listen_addresses is string
+      - percona_postgresql_listen_addresses | trim | length > 0
+      - percona_postgresql_port is not boolean
+      - percona_postgresql_port is integer
+      - percona_postgresql_port >= 1 and percona_postgresql_port <= 65535
+      - percona_postgresql_postgres_password is string
+      - percona_postgresql_password_encryption in ['scram-sha-256', 'md5']
+      - >-
+        percona_postgresql_hba_auth_method in [
+          'trust', 'reject', 'scram-sha-256', 'md5', 'password',
+          'gss', 'sspi', 'ident', 'peer', 'pam', 'bsd', 'ldap', 'radius', 'cert'
+        ]
+      - percona_postgresql_client_cidrs is sequence and percona_postgresql_client_cidrs is not string
+      - percona_postgresql_hba_entries is sequence and percona_postgresql_hba_entries is not string
+      - percona_postgresql_package_state in ['present', 'latest']
+      - percona_postgresql_extra_packages is sequence and percona_postgresql_extra_packages is not string
+      - percona_postgresql_pg_stat_monitor_enabled is boolean
+      - percona_postgresql_shared_preload_libraries is sequence and percona_postgresql_shared_preload_libraries is not string
+    fail_msg: "One or more core percona_postgresql variables failed pre-flight validation."
+
+- name: Validate auto-tuning parameters and size overrides
+  ansible.builtin.assert:
+    that:
+      - percona_postgresql_auto_tune_enabled is boolean
+      - percona_postgresql_tune_workload in ['web', 'oltp', 'dw', 'mixed', 'desktop']
+      - percona_postgresql_tune_storage_type in ['ssd', 'hdd', 'san']
+      - >-
+        percona_postgresql_tune_total_memory_mb is none or
+        (percona_postgresql_tune_total_memory_mb is not boolean and
+         percona_postgresql_tune_total_memory_mb is integer and
+         percona_postgresql_tune_total_memory_mb >= 64)
+      - >-
+        percona_postgresql_tune_cpu_cores is none or
+        (percona_postgresql_tune_cpu_cores is not boolean and
+         percona_postgresql_tune_cpu_cores is integer and
+         percona_postgresql_tune_cpu_cores >= 1)
+      - >-
+        percona_postgresql_max_connections is none or
+        (percona_postgresql_max_connections is not boolean and
+         percona_postgresql_max_connections is integer and
+         percona_postgresql_max_connections >= 1)
+      - >-
+        percona_postgresql_shared_buffers is none or
+        (percona_postgresql_shared_buffers is string and
+         percona_postgresql_shared_buffers is regex('(?i)^\\d+\\s*(kB|MB|GB|TB)$'))
+      - >-
+        percona_postgresql_effective_cache_size is none or
+        (percona_postgresql_effective_cache_size is string and
+         percona_postgresql_effective_cache_size is regex('(?i)^\\d+\\s*(kB|MB|GB|TB)$'))
+      - >-
+        percona_postgresql_work_mem is none or
+        (percona_postgresql_work_mem is string and
+         percona_postgresql_work_mem is regex('(?i)^\\d+\\s*(kB|MB|GB|TB)$'))
+      - >-
+        percona_postgresql_maintenance_work_mem is none or
+        (percona_postgresql_maintenance_work_mem is string and
+         percona_postgresql_maintenance_work_mem is regex('(?i)^\\d+\\s*(kB|MB|GB|TB)$'))
+      - percona_postgresql_extra_config is mapping
+    fail_msg: "One or more auto-tuning or override percona_postgresql variables failed pre-flight validation."
+
+- name: Validate replication parameters
+  ansible.builtin.assert:
+    that:
+      - percona_postgresql_wal_level in ['minimal', 'replica', 'logical']
+      - percona_postgresql_max_wal_senders is not boolean
+      - percona_postgresql_max_wal_senders is integer
+      - percona_postgresql_max_wal_senders >= 0
+      - percona_postgresql_max_replication_slots is not boolean
+      - percona_postgresql_max_replication_slots is integer
+      - percona_postgresql_max_replication_slots >= 0
+      - not (percona_postgresql_wal_level == 'minimal' and percona_postgresql_max_wal_senders > 0)
+      - percona_postgresql_wal_keep_size is string
+      - percona_postgresql_wal_keep_size is regex('(?i)^\\d+\\s*(kB|MB|GB|TB)$')
+      - percona_postgresql_hot_standby is boolean
+      - percona_postgresql_synchronous_commit in ['off', 'local', 'remote_write', 'on', 'remote_apply']
+      - percona_postgresql_synchronous_standby_names is string
+      - percona_postgresql_replication_client_cidrs is sequence and percona_postgresql_replication_client_cidrs is not string
+      - percona_postgresql_replication_slots is sequence and percona_postgresql_replication_slots is not string
+      - percona_postgresql_primary_port is not boolean
+      - percona_postgresql_primary_port is integer
+      - percona_postgresql_primary_port >= 1 and percona_postgresql_primary_port <= 65535
+      - percona_postgresql_primary_slot_name is string
+      - percona_postgresql_replica_force_reinit is boolean
+      - percona_postgresql_promote_standby is boolean
+    fail_msg: "One or more streaming replication variables failed pre-flight validation."
+
+- name: Validate replica-specific required parameters
+  ansible.builtin.assert:
+    that:
+      - percona_postgresql_primary_host is string
+      - percona_postgresql_primary_host | trim | length > 0
+      - percona_postgresql_replication_user is string
+      - percona_postgresql_replication_user | trim | length > 0
+      - percona_postgresql_replication_password is string
+      - percona_postgresql_replication_password | length > 0
+    fail_msg: >-
+      When percona_postgresql_role is 'replica', percona_postgresql_primary_host,
+      percona_postgresql_replication_user, and percona_postgresql_replication_password must be non-empty.
+  when: percona_postgresql_role == 'replica'
+
+- name: Validate custom pg_hba entries schema
+  ansible.builtin.assert:
+    that:
+      - _percona_postgresql_hba_item is mapping
+      - _percona_postgresql_hba_item.type | default('') in ['local', 'host', 'hostssl', 'hostnossl', 'hostgssenc', 'hostnogssenc']
+      - _percona_postgresql_hba_item.database is defined
+      - (_percona_postgresql_hba_item.database | string | trim | length) > 0
+      - _percona_postgresql_hba_item.user is defined
+      - (_percona_postgresql_hba_item.user | string | trim | length) > 0
+      - _percona_postgresql_hba_item.auth_method is defined
+      - (_percona_postgresql_hba_item.auth_method | string | trim | length) > 0
+      - >-
+        _percona_postgresql_hba_item.type == 'local' or
+        (_percona_postgresql_hba_item.address is defined and (_percona_postgresql_hba_item.address | string | trim | length) > 0)
+    fail_msg: "Invalid entry in percona_postgresql_hba_entries: {{ _percona_postgresql_hba_item }}"
+  loop: "{{ percona_postgresql_hba_entries }}"
+  loop_control:
+    loop_var: _percona_postgresql_hba_item
+
+- name: Validate managed database definitions
+  ansible.builtin.assert:
+    that:
+      - percona_postgresql_databases is sequence and percona_postgresql_databases is not string
+    fail_msg: "percona_postgresql_databases must be a list of database definitions."
+
+- name: Validate individual database items
+  ansible.builtin.assert:
+    that:
+      - _percona_postgresql_db_item is mapping
+      - _percona_postgresql_db_item.name is defined
+      - _percona_postgresql_db_item.name is string
+      - _percona_postgresql_db_item.name | trim | length > 0
+      - _percona_postgresql_db_item.state | default('present') in ['present', 'absent']
+      - _percona_postgresql_db_item.template | default('template0') in ['template0', 'template1']
+      - >-
+        _percona_postgresql_db_item.extensions is not defined or
+        (_percona_postgresql_db_item.extensions is sequence and _percona_postgresql_db_item.extensions is not string)
+    fail_msg: "Invalid entry in percona_postgresql_databases: {{ _percona_postgresql_db_item }}"
+  loop: "{{ percona_postgresql_databases }}"
+  loop_control:
+    loop_var: _percona_postgresql_db_item
+
+- name: Validate managed user definitions
+  ansible.builtin.assert:
+    that:
+      - percona_postgresql_users is sequence and percona_postgresql_users is not string
+    fail_msg: "percona_postgresql_users must be a list of user definitions."
+
+- name: Validate individual user items
+  ansible.builtin.assert:
+    that:
+      - _percona_postgresql_user_item is mapping
+      - _percona_postgresql_user_item.name is defined
+      - _percona_postgresql_user_item.name is string
+      - _percona_postgresql_user_item.name | trim | length > 0
+      - _percona_postgresql_user_item.state | default('present') in ['present', 'absent']
+      - >-
+        _percona_postgresql_user_item.privs is not defined or
+        (_percona_postgresql_user_item.privs is sequence and _percona_postgresql_user_item.privs is not string)
+    fail_msg: "Invalid entry in percona_postgresql_users: {{ _percona_postgresql_user_item }}"
+  loop: "{{ percona_postgresql_users }}"
+  loop_control:
+    loop_var: _percona_postgresql_user_item
