@@ -1,0 +1,299 @@
+---
+- name: Verify Common Percona PostgreSQL State and Auto-Tuning
+  hosts: all
+  vars:
+    percona_postgresql_version: "18"
+  tasks:
+    - name: Load OS-specific role variables
+      ansible.builtin.include_vars: "../../vars/{{ ansible_facts['os_family'] }}.yml"
+
+    - name: Check systemd service status
+      ansible.builtin.service:
+        name: "{{ percona_postgresql_service_name }}"
+        state: started
+      check_mode: true
+      register: _verify_service_state
+
+    - name: Assert PostgreSQL service is active
+      ansible.builtin.assert:
+        that:
+          - not _verify_service_state.changed
+        fail_msg: "PostgreSQL service {{ percona_postgresql_service_name }} is not running."
+
+    - name: Check managed configuration file permissions
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _verify_conf_stats
+      loop:
+        - "{{ percona_postgresql_dropin_config_file }}"
+        - "{{ percona_postgresql_hba_file }}"
+
+    - name: Assert managed configuration files exist with mode 0640 and postgres ownership
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0640'
+          - item.stat.pw_name == percona_postgresql_user
+          - item.stat.gr_name == percona_postgresql_group
+        fail_msg: "Managed file {{ item.item }} missing or has invalid permissions/ownership."
+      loop: "{{ _verify_conf_stats.results }}"
+
+    - name: Query active PostgreSQL tuning and preload parameters
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+          -c "SELECT current_setting('shared_buffers') || '|' ||
+                     current_setting('effective_cache_size') || '|' ||
+                     current_setting('maintenance_work_mem') || '|' ||
+                     current_setting('max_connections') || '|' ||
+                     current_setting('random_page_cost') || '|' ||
+                     current_setting('effective_io_concurrency') || '|' ||
+                     current_setting('max_worker_processes') || '|' ||
+                     current_setting('max_parallel_workers') || '|' ||
+                     current_setting('log_min_duration_statement') || '|' ||
+                     current_setting('shared_preload_libraries');"
+      register: _verify_settings
+      changed_when: false
+
+    - name: Assert deterministic PGTune and override values match specification
+      vars:
+        _vals: "{{ (_verify_settings.stdout | trim).split('|') }}"
+      ansible.builtin.assert:
+        that:
+          - _vals[0] == '256MB'
+          - _vals[1] == '768MB'
+          - _vals[2] == '64MB'
+          - _vals[3] == '100'
+          - _vals[4] == '1.1'
+          - _vals[5] == '200'
+          - _vals[6] == '8'
+          - _vals[7] == '2'
+          - _vals[8] == '500ms'
+          - "'pg_stat_monitor' in _vals[9]"
+        fail_msg: "Unexpected active PostgreSQL settings: {{ _verify_settings.stdout }}"
+
+- name: Verify Primary Node Functionality, Telemetry, Auth, and Negative Validation
+  hosts: pg_primary
+  vars:
+    percona_postgresql_version: "18"
+  tasks:
+    - name: Load OS-specific role variables on primary
+      ansible.builtin.include_vars: "../../vars/{{ ansible_facts['os_family'] }}.yml"
+
+    - name: Assert primary is not in recovery mode
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+          -c "SELECT pg_is_in_recovery();"
+      register: _verify_primary_recovery
+      changed_when: false
+
+    - name: Assert pg_is_in_recovery() is false on primary
+      ansible.builtin.assert:
+        that:
+          - (_verify_primary_recovery.stdout | trim) == 'f'
+
+    - name: Verify pg_stat_monitor extension is installed and queryable
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+          -c "SELECT count(*) FROM pg_stat_monitor;"
+      register: _verify_pgsm
+      changed_when: false
+
+    - name: Assert pg_stat_monitor query succeeded
+      ansible.builtin.assert:
+        that:
+          - (_verify_pgsm.stdout | trim | int) >= 0
+
+    - name: Verify application database extension pg_trgm exists
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d app_db
+          -c "SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = 'pg_trgm';"
+      register: _verify_pg_trgm
+      changed_when: false
+
+    - name: Assert pg_trgm extension is installed in app_db
+      ansible.builtin.assert:
+        that:
+          - (_verify_pg_trgm.stdout | trim | int) == 1
+
+    - name: Verify SCRAM-SHA-256 authentication succeeds for app_user on loopback
+      ansible.builtin.command:
+        cmd: >-
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -h 127.0.0.1 -U app_user -d app_db
+          -c "SELECT 1;"
+      environment:
+        PGPASSWORD: "AppUserPassword!123"
+      changed_when: false
+
+    - name: Verify SCRAM-SHA-256 authentication rejects invalid password
+      ansible.builtin.command:
+        cmd: >-
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -h 127.0.0.1 -U app_user -d app_db
+          -c "SELECT 1;"
+      environment:
+        PGPASSWORD: "WrongPassword!"
+      register: _verify_bad_pw
+      failed_when: false
+      changed_when: false
+
+    - name: Assert wrong password was rejected
+      ansible.builtin.assert:
+        that:
+          - _verify_bad_pw.rc != 0
+
+    - name: Check physical replication slot and active streaming state on primary
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+          -c "SELECT active FROM pg_catalog.pg_replication_slots WHERE slot_name = 'replica_slot_1';"
+      register: _verify_slot
+      retries: 10
+      delay: 1
+      until:
+        - _verify_slot.rc == 0
+        - (_verify_slot.stdout | trim) == 't'
+      changed_when: false
+
+    - name: Create probe table and insert test row on primary as app_user
+      ansible.builtin.command:
+        cmd: >-
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -v ON_ERROR_STOP=1 -h 127.0.0.1 -U app_user -d app_db
+          -c "CREATE TABLE IF NOT EXISTS t_repl_probe (id INT PRIMARY KEY, val TEXT);
+              INSERT INTO t_repl_probe (id, val) VALUES (1, 'replicated_probe')
+              ON CONFLICT (id) DO UPDATE SET val = EXCLUDED.val;"
+      environment:
+        PGPASSWORD: "AppUserPassword!123"
+      changed_when: true
+
+    - name: Verify pre-flight validation rejects invalid workload without modifying host
+      block:
+        - name: Invoke role with invalid workload profile
+          ansible.builtin.include_role:
+            name: hifra01.utils.percona_postgresql
+          vars:
+            percona_postgresql_tune_workload: "invalid_workload"
+      rescue:
+        - name: Record expected pre-flight validation failure
+          ansible.builtin.set_fact:
+            _verify_invalid_workload_rejected: true
+
+    - name: Assert invalid workload was rejected by pre-flight validation
+      ansible.builtin.assert:
+        that:
+          - _verify_invalid_workload_rejected | default(false) | bool
+
+- name: Verify Replica Standby Mode, Replication Replay, HBA Enforcement, and Split-Brain Guard
+  hosts: pg_replica
+  vars:
+    percona_postgresql_version: "18"
+  tasks:
+    - name: Load OS-specific role variables on replica
+      ansible.builtin.include_vars: "../../vars/{{ ansible_facts['os_family'] }}.yml"
+
+    - name: Check .pgpass and standby.signal files on replica
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _verify_replica_files
+      loop:
+        - "{{ percona_postgresql_postgres_home }}/.pgpass"
+        - "{{ percona_postgresql_data_dir }}/standby.signal"
+
+    - name: Assert .pgpass and standby.signal exist with mode 0600
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0600'
+          - item.stat.pw_name == percona_postgresql_user
+        fail_msg: "Replica file {{ item.item }} missing or has invalid permissions."
+      loop: "{{ _verify_replica_files.results }}"
+
+    - name: Assert replica is running in hot-standby recovery mode
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d postgres
+          -c "SELECT pg_is_in_recovery();"
+      register: _verify_replica_recovery
+      changed_when: false
+
+    - name: Assert pg_is_in_recovery() is true on replica
+      ansible.builtin.assert:
+        that:
+          - (_verify_replica_recovery.stdout | trim) == 't'
+
+    - name: Verify replica rejects direct write queries
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d app_db
+          -c "CREATE TABLE should_fail_readonly (id INT);"
+      register: _verify_readonly_write
+      failed_when: false
+      changed_when: false
+
+    - name: Assert direct write on replica failed
+      ansible.builtin.assert:
+        that:
+          - _verify_readonly_write.rc != 0
+
+    - name: Verify unallowlisted remote client connection from replica to primary app_db is rejected
+      ansible.builtin.command:
+        cmd: >-
+          {{ percona_postgresql_bin_dir }}/psql -XAtq
+          -h {{ hostvars[groups['pg_primary'][0]]['ansible_facts']['default_ipv4']['address'] }}
+          -U app_user -d app_db -c "SELECT 1;"
+      environment:
+        PGPASSWORD: "AppUserPassword!123"
+      register: _verify_unallowlisted_hba
+      failed_when: false
+      changed_when: false
+
+    - name: Assert unallowlisted remote TCP access was rejected
+      ansible.builtin.assert:
+        that:
+          - _verify_unallowlisted_hba.rc != 0
+
+    - name: Verify probe row replicated from primary to replica within 5 seconds
+      ansible.builtin.command:
+        cmd: >-
+          runuser -u {{ percona_postgresql_user }} --
+          {{ percona_postgresql_bin_dir }}/psql -XAtq -d app_db
+          -c "SELECT val FROM t_repl_probe WHERE id = 1;"
+      register: _verify_replicated_row
+      retries: 5
+      delay: 1
+      until:
+        - _verify_replicated_row.rc == 0
+        - (_verify_replicated_row.stdout | trim) == 'replicated_probe'
+      changed_when: false
+
+    - name: Assert replicated probe value matches primary
+      ansible.builtin.assert:
+        that:
+          - (_verify_replicated_row.stdout | trim) == 'replicated_probe'
+
+    - name: Verify split-brain protection blocks primary role on standby without promote_standby
+      block:
+        - name: Invoke role as primary without promote_standby on standby node
+          ansible.builtin.include_role:
+            name: hifra01.utils.percona_postgresql
+          vars:
+            percona_postgresql_role: "primary"
+            percona_postgresql_promote_standby: false
+      rescue:
+        - name: Record expected standby split-brain protection failure
+          ansible.builtin.set_fact:
+            _verify_split_brain_blocked: true
+
+    - name: Assert standby split-brain protection blocked accidental promotion
+      ansible.builtin.assert:
+        that:
+          - _verify_split_brain_blocked | default(false) | bool

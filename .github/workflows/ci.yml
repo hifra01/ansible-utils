@@ -56,6 +56,7 @@ jobs:
       node_exporter: ${{ steps.filter.outputs.node_exporter }}
       percona_mongodb: ${{ steps.filter.outputs.percona_mongodb }}
       percona_mysql: ${{ steps.filter.outputs.percona_mysql }}
+      percona_postgresql: ${{ steps.filter.outputs.percona_postgresql }}
       php: ${{ steps.filter.outputs.php }}
       redis: ${{ steps.filter.outputs.redis }}
     steps:
@@ -93,6 +94,8 @@ jobs:
               - 'roles/percona_mongodb/**'
             percona_mysql:
               - 'roles/percona_mysql/**'
+            percona_postgresql:
+              - 'roles/percona_postgresql/**'
             php:
               - 'roles/php/**'
             redis:
@@ -120,6 +123,7 @@ jobs:
           - node_exporter
           - percona_mongodb
           - percona_mysql
+          - percona_postgresql
           - php
           - redis
         distro:
@@ -179,6 +183,7 @@ jobs:
             node_exporter) changed="${{ needs.detect-changes.outputs.node_exporter }}" ;;
             percona_mongodb) changed="${{ needs.detect-changes.outputs.percona_mongodb }}" ;;
             percona_mysql) changed="${{ needs.detect-changes.outputs.percona_mysql }}" ;;
+            percona_postgresql) changed="${{ needs.detect-changes.outputs.percona_postgresql }}" ;;
             php)         changed="${{ needs.detect-changes.outputs.php }}" ;;
             redis)       changed="${{ needs.detect-changes.outputs.redis }}" ;;
           esac

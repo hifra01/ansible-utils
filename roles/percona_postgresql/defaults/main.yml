@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MIT-0
+---
+# defaults file for percona_postgresql
+
+# Percona Distribution for PostgreSQL major version ("18", "17", "16", or "ppg-18", "ppg-17", "ppg-16")
+percona_postgresql_version: "18"
+percona_postgresql_version_map:
+  "18": "ppg-18"
+  "ppg-18": "ppg-18"
+  "17": "ppg-17"
+  "ppg-17": "ppg-17"
+  "16": "ppg-16"
+  "ppg-16": "ppg-16"
+percona_postgresql_repo_product: >-
+  {{ percona_postgresql_version_map[percona_postgresql_version | string] | default('ppg-' ~ (percona_postgresql_version | string)) }}
+
+# Operational node role: "primary" or "replica"
+percona_postgresql_role: "primary"
+
+# Network listen addresses and TCP port
+percona_postgresql_listen_addresses: "*"
+percona_postgresql_port: 5432
+
+# Optional postgres superuser password (local OS peer socket access is always preserved)
+percona_postgresql_postgres_password: ""
+
+# Password hashing algorithm ("scram-sha-256" or "md5")
+percona_postgresql_password_encryption: "scram-sha-256"
+
+# Default pg_hba.conf authentication method for local and allowlisted TCP clients
+percona_postgresql_hba_auth_method: "scram-sha-256"
+
+# List of client CIDRs granted "host all all <cidr> <hba_auth_method>" (loopback is always included)
+percona_postgresql_client_cidrs: []
+
+# Custom pg_hba.conf entries ({ type, database, user, address (for non-local), auth_method, auth_options })
+percona_postgresql_hba_entries: []
+
+# Hardware-specification auto-tuning (PGTune-aligned, cgroup v1/v2 aware)
+percona_postgresql_auto_tune_enabled: true
+percona_postgresql_tune_workload: "web"       # web | oltp | dw | mixed | desktop
+percona_postgresql_tune_storage_type: "ssd"   # ssd | hdd | san
+percona_postgresql_tune_total_memory_mb: null
+percona_postgresql_tune_cpu_cores: null
+
+# Explicit tuning overrides (take precedence over auto-tuned values; null uses auto-tuned value)
+percona_postgresql_max_connections: null
+percona_postgresql_shared_buffers: null
+percona_postgresql_effective_cache_size: null
+percona_postgresql_work_mem: null
+percona_postgresql_maintenance_work_mem: null
+
+# Additional postgresql.conf directives (highest precedence; null value omits key)
+percona_postgresql_extra_config: {}
+
+# Bundled pg_stat_monitor telemetry extension and additional shared_preload_libraries
+percona_postgresql_pg_stat_monitor_enabled: true
+percona_postgresql_shared_preload_libraries: []
+
+# Streaming replication settings (primary & replica)
+percona_postgresql_wal_level: "replica"
+percona_postgresql_max_wal_senders: 10
+percona_postgresql_max_replication_slots: 10
+percona_postgresql_wal_keep_size: "512MB"
+percona_postgresql_hot_standby: true
+percona_postgresql_synchronous_commit: "on"
+percona_postgresql_synchronous_standby_names: ""
+
+# Replication credentials, client authorization CIDRs, and physical slots (primary)
+percona_postgresql_replication_user: "replicator"
+percona_postgresql_replication_password: ""
+percona_postgresql_replication_client_cidrs: []
+percona_postgresql_replication_slots: []
+
+# Replica connection and lifecycle settings (used when percona_postgresql_role == "replica")
+percona_postgresql_primary_host: ""
+percona_postgresql_primary_port: 5432
+percona_postgresql_primary_slot_name: ""
+percona_postgresql_replica_force_reinit: false
+
+# Explicit standby-to-primary promotion opt-in (when role == "primary" and standby.signal exists)
+percona_postgresql_promote_standby: false
+
+# Application databases and user roles (managed on primary nodes)
+percona_postgresql_databases: []
+percona_postgresql_users: []
+
+# Package state, extra packages, and official Percona repository package URLs
+percona_postgresql_package_state: "present"
+percona_postgresql_extra_packages: []
+percona_postgresql_apt_release_deb_url: "https://repo.percona.com/apt/percona-release_latest.generic_all.deb"
+percona_postgresql_yum_release_rpm_url: "https://repo.percona.com/yum/percona-release-latest.noarch.rpm"

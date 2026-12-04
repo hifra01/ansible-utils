@@ -1,0 +1,2 @@
+# Managed by Ansible (hifra01.utils.percona_postgresql)
+{{ percona_postgresql_primary_host }}:{{ percona_postgresql_primary_port }}:replication:{{ percona_postgresql_replication_user }}:{{ percona_postgresql_replication_password | replace('\\', '\\\\') | replace(':', '\\:') }}

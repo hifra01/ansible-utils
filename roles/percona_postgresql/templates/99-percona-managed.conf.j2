@@ -1,0 +1,92 @@
+# Managed by Ansible (hifra01.utils.percona_postgresql)
+{% if percona_postgresql_auto_tune_enabled | bool %}
+# Effective hardware tuning input: {{ _percona_postgresql_tuned.effective_ram_mb }} MB RAM, {{ _percona_postgresql_tuned.effective_cpus }} vCPU(s), workload={{ percona_postgresql_tune_workload }}, storage={{ percona_postgresql_tune_storage_type }}
+{% else %}
+# Auto-tuning disabled (percona_postgresql_auto_tune_enabled = false)
+{% endif %}
+{% set _preload_libs = [] %}
+{% if percona_postgresql_pg_stat_monitor_enabled | bool %}
+{%   set _ = _preload_libs.append('pg_stat_monitor') %}
+{% endif %}
+{% for _lib in percona_postgresql_shared_preload_libraries %}
+{%   if _lib | trim | length > 0 and _lib not in _preload_libs %}
+{%     set _ = _preload_libs.append(_lib) %}
+{%   endif %}
+{% endfor %}
+
+# Connectivity & Security
+listen_addresses = '{{ percona_postgresql_listen_addresses }}'
+port = {{ percona_postgresql_port }}
+password_encryption = '{{ percona_postgresql_password_encryption }}'
+shared_preload_libraries = '{{ _preload_libs | join(',') }}'
+{% if (percona_postgresql_pg_stat_monitor_enabled | bool) and ('pg_stat_monitor.pgsm_max' not in percona_postgresql_extra_config) and (_percona_postgresql_shm_total_mb is defined) and ((_percona_postgresql_shm_total_mb | int) > 0) and ((_percona_postgresql_shm_total_mb | int) < 320) %}
+pg_stat_monitor.pgsm_max = {{ [16, ((_percona_postgresql_shm_total_mb | int) // 2)] | max }}
+{% endif %}
+
+# Connection & Performance Settings
+{% if percona_postgresql_auto_tune_enabled | bool %}
+max_connections = {{ _percona_postgresql_tuned.max_connections }}
+shared_buffers = '{{ _percona_postgresql_tuned.shared_buffers }}'
+effective_cache_size = '{{ _percona_postgresql_tuned.effective_cache_size }}'
+maintenance_work_mem = '{{ _percona_postgresql_tuned.maintenance_work_mem }}'
+work_mem = '{{ _percona_postgresql_tuned.work_mem }}'
+wal_buffers = '{{ _percona_postgresql_tuned.wal_buffers }}'
+checkpoint_completion_target = {{ _percona_postgresql_tuned.checkpoint_completion_target }}
+min_wal_size = '{{ _percona_postgresql_tuned.min_wal_size }}'
+max_wal_size = '{{ _percona_postgresql_tuned.max_wal_size }}'
+random_page_cost = {{ _percona_postgresql_tuned.random_page_cost }}
+effective_io_concurrency = {{ _percona_postgresql_tuned.effective_io_concurrency }}
+max_worker_processes = {{ _percona_postgresql_tuned.max_worker_processes }}
+{%   if _percona_postgresql_tuned.max_parallel_workers is defined %}
+max_parallel_workers = {{ _percona_postgresql_tuned.max_parallel_workers }}
+max_parallel_workers_per_gather = {{ _percona_postgresql_tuned.max_parallel_workers_per_gather }}
+max_parallel_maintenance_workers = {{ _percona_postgresql_tuned.max_parallel_maintenance_workers }}
+{%   endif %}
+huge_pages = '{{ _percona_postgresql_tuned.huge_pages }}'
+{% else %}
+max_connections = {{ percona_postgresql_max_connections if percona_postgresql_max_connections is not none else 100 }}
+{%   if percona_postgresql_shared_buffers is not none %}
+shared_buffers = '{{ percona_postgresql_shared_buffers }}'
+{%   endif %}
+{%   if percona_postgresql_effective_cache_size is not none %}
+effective_cache_size = '{{ percona_postgresql_effective_cache_size }}'
+{%   endif %}
+{%   if percona_postgresql_work_mem is not none %}
+work_mem = '{{ percona_postgresql_work_mem }}'
+{%   endif %}
+{%   if percona_postgresql_maintenance_work_mem is not none %}
+maintenance_work_mem = '{{ percona_postgresql_maintenance_work_mem }}'
+{%   endif %}
+{% endif %}
+
+# Streaming Replication
+wal_level = '{{ percona_postgresql_wal_level }}'
+max_wal_senders = {{ percona_postgresql_max_wal_senders }}
+max_replication_slots = {{ percona_postgresql_max_replication_slots }}
+wal_keep_size = '{{ percona_postgresql_wal_keep_size }}'
+hot_standby = {{ 'on' if (percona_postgresql_hot_standby | bool) else 'off' }}
+synchronous_commit = '{{ percona_postgresql_synchronous_commit }}'
+{% if percona_postgresql_synchronous_standby_names | trim | length > 0 %}
+synchronous_standby_names = '{{ percona_postgresql_synchronous_standby_names }}'
+{% endif %}
+{% if percona_postgresql_role == 'replica' %}
+primary_conninfo = 'host={{ percona_postgresql_primary_host }} port={{ percona_postgresql_primary_port }} user={{ percona_postgresql_replication_user }} passfile={{ percona_postgresql_postgres_home }}/.pgpass application_name={{ inventory_hostname | replace("'", "") }}'
+{%   if percona_postgresql_primary_slot_name | trim | length > 0 %}
+primary_slot_name = '{{ percona_postgresql_primary_slot_name }}'
+{%   endif %}
+{% endif %}
+{% if percona_postgresql_extra_config | length > 0 %}
+
+# Extra Managed Directives
+{%   for _cfg_key, _cfg_val in (percona_postgresql_extra_config | dictsort) %}
+{%     if _cfg_val is not none %}
+{%       if _cfg_val is boolean %}
+{{ _cfg_key }} = {{ 'on' if _cfg_val else 'off' }}
+{%       elif _cfg_val is number %}
+{{ _cfg_key }} = {{ _cfg_val }}
+{%       else %}
+{{ _cfg_key }} = '{{ _cfg_val | string | replace("'", "''") }}'
+{%       endif %}
+{%     endif %}
+{%   endfor %}
+{% endif %}

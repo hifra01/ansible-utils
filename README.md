@@ -24,6 +24,7 @@ Each role has its own `README.md` documenting variables, defaults, and playbook 
 | [`node_exporter`](roles/node_exporter/README.md) | Prometheus Node Exporter (binary install, systemd service, textfile collector, web security) | Debian, RedHat |
 | [`percona_mongodb`](roles/percona_mongodb/README.md) | Percona Server for MongoDB 8.0, replica set (single/multi-node), keyfile auth, and users | Debian, RedHat |
 | [`percona_mysql`](roles/percona_mysql/README.md) | Percona Server for MySQL (primary/replica, GTID replication, users, and databases) | Debian, RedHat |
+| [`percona_postgresql`](roles/percona_postgresql/README.md) | Percona Distribution for PostgreSQL (cgroup-aware auto-tuning, `pg_stat_monitor`, streaming replication) | Debian, RedHat |
 | [`php`](roles/php/README.md) | Multi-version PHP + FPM (Ondřej Surý on Debian/Ubuntu, Remi on RHEL) | Debian, RedHat |
 | [`redis`](roles/redis/README.md) | Redis Open Source (standalone, password auth, memory policies, RDB/AOF persistence) | Debian, RedHat |
 
