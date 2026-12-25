@@ -1,0 +1,22 @@
+{{ nginx_logrotate_log_paths | join(' ') }} {
+    {{ nginx_logrotate_frequency }}
+    missingok
+    rotate {{ nginx_logrotate_rotate }}
+{% if nginx_logrotate_compress | bool %}
+    compress
+{% if nginx_logrotate_delaycompress | bool %}
+    delaycompress
+{% endif %}
+{% else %}
+    nocompress
+{% endif %}
+{% if nginx_logrotate_dateext | bool %}
+    dateext
+{% endif %}
+    notifempty
+    create {{ nginx_logrotate_create_mode }} {{ nginx_logrotate_create_owner }} {{ nginx_logrotate_create_group }}
+    sharedscripts
+    postrotate
+        [ -s /run/nginx.pid ] && kill -USR1 "$(cat /run/nginx.pid)" || true
+    endscript
+}

@@ -13,6 +13,7 @@
         fluentbit_laravel_log_paths:
           - "/var/www/demo/storage/logs/*.log"
         fluentbit_nginx_enabled: true
+        fluentbit_nginx_access_log_format: "json"
         fluentbit_nginx_access_log_paths:
           - "/var/log/nginx/*access*.log"
         fluentbit_nginx_error_log_paths:

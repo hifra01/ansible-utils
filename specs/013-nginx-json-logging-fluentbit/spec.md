@@ -8,6 +8,13 @@
 
 **Input**: User description: "modify nginx role to allow changing nginx log format to json as shown in https://grafana.com/docs/grafana-cloud/observe-and-act/monitor-infrastructure/integrations/integration-reference/integration-nginx/#before-you-begin , and allow adjusting logrotate to modify how many log files to keep. also update fluentbit to add ability to parse and send the json log. name the new branch based on the constitution."
 
+## Clarifications
+
+### Session 2026-12-25
+
+- Q: Should operators be able to override the access log format and path per site in `nginx_sites`, or only globally in `nginx.conf`? → A: Global only — set `access_log` once in the `http` block of `nginx.conf` for all sites.
+- Q: When Fluent Bit forwards parsed Nginx JSON access logs to Loki, should it use the existing shared Loki output block or add a dedicated Nginx-only Loki output with custom labels? → A: Shared Loki output only — Nginx JSON logs flow through the existing Loki output with `log_source: nginx_access` and existing label settings (operators can use `fluentbit_extra_outputs` if a separate job label is needed).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Switch Nginx Access Logs to Grafana-Compatible JSON Format (Priority: P1)
@@ -76,7 +83,7 @@ Platform and site reliability engineers using the `fluentbit` role need to confi
 #### Nginx Role — JSON Access Logging
 
 - **FR-001**: The `nginx` role MUST define the Grafana Cloud `json_analytics` log format (with JSON escaping enabled) in the global Nginx `http` block, containing all 36 fields specified in the Grafana Cloud Nginx integration documentation (`msec`, `connection`, `connection_requests`, `pid`, `request_id`, `request_length`, `remote_addr`, `remote_user`, `remote_port`, `time_local`, `time_iso8601`, `request`, `request_uri`, `args`, `status`, `body_bytes_sent`, `bytes_sent`, `http_referer`, `http_user_agent`, `http_x_forwarded_for`, `http_host`, `server_name`, `request_time`, `upstream`, `upstream_connect_time`, `upstream_header_time`, `upstream_response_time`, `upstream_response_length`, `upstream_cache_status`, `ssl_protocol`, `ssl_cipher`, `scheme`, `request_method`, `server_protocol`, `pipe`, `gzip_ratio`), while keeping the existing `main` log format definition intact.
-- **FR-002**: The `nginx` role MUST provide user-tunable, `nginx_`-prefixed logging defaults in `defaults/main.yml`:
+- **FR-002**: The `nginx` role MUST provide user-tunable, `nginx_`-prefixed global logging defaults in `defaults/main.yml` applied once in the `http` block of `nginx.conf` (no per-site `nginx_sites` access log overrides):
   - `nginx_access_log_format`: string selecting the active global access log format (`"main"` or `"json_analytics"`, defaulting to `"main"` for backward compatibility).
   - `nginx_access_log_path`: string specifying the global access log file path (defaulting to `"/var/log/nginx/access.log"`, allowing operators to point to `"/var/log/nginx/json_access.log"` or another path).
   - `nginx_error_log_path`: string specifying the global error log file path (defaulting to `"/var/log/nginx/error.log"`).
@@ -107,7 +114,7 @@ Platform and site reliability engineers using the `fluentbit` role need to confi
 - **FR-012**: When `fluentbit_nginx_enabled` is `true` and `fluentbit_nginx_access_log_format` is `"json"`, the `fluentbit` role MUST configure the Nginx access log pipeline to:
   - Tail the configured `fluentbit_nginx_access_log_paths` (whose default `/var/log/nginx/*access*.log` matches both `access.log` and `json_access.log`) with persistent offset tracking in `fluentbit_storage_dir`.
   - Parse each incoming log line with the `nginx_access_json` parser while reserving existing record data on parse failure (preventing silent drops of malformed lines) and lifting all parsed JSON keys to top-level structured fields without embedding a redundant raw JSON string copy.
-  - Enrich parsed records with `log_source: nginx_access`, `level: INFO`, and `hostname`, and populate a non-empty `message` field (from the parsed `request` field when present, or the preserved raw log / fallback string when absent) so records are compatible with Grafana Loki, Graylog GELF, stdout, and custom outputs.
+  - Enrich parsed records with `log_source: nginx_access`, `level: INFO`, and `hostname`, and populate a non-empty `message` field (from the parsed `request` field when present, or the preserved raw log / fallback string when absent) so records flow cleanly through the existing shared outputs (Grafana Loki, Graylog GELF, stdout, and `fluentbit_extra_outputs`) without adding a dedicated Nginx-only Loki output block.
 - **FR-013**: Existing Nginx error log collection (`nginx_error`), Laravel multiline log collection, system log collection, and all output plugins (Graylog GELF, Grafana Loki, stdout, extra outputs) MUST continue to function identically regardless of whether Nginx access logs use `"combined"` or `"json"` format.
 
 #### Cross-Role Compliance & Portability

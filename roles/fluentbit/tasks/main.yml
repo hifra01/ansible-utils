@@ -30,6 +30,7 @@
          fluentbit_loki_port | int >= 1 and
          fluentbit_loki_port | int <= 65535)
       - not (fluentbit_laravel_enabled | bool) or (fluentbit_laravel_log_paths | length > 0)
+      - fluentbit_nginx_access_log_format in ['combined', 'json']
       - >-
         not (fluentbit_nginx_enabled | bool) or
         (fluentbit_nginx_access_log_paths | length > 0 and

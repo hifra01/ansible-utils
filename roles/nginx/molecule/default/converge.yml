@@ -12,6 +12,10 @@
           - "10.10.0.0/16"
         nginx_stub_status_enabled: true
         nginx_stub_status_port: 8085
+        nginx_access_log_format: "json_analytics"
+        nginx_access_log_path: "/var/log/nginx/json_access.log"
+        nginx_logrotate_enabled: true
+        nginx_logrotate_rotate: 7
         nginx_sites:
           - name: default
             domains:

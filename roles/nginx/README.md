@@ -71,6 +71,37 @@ nginx_stub_status_allow:
 nginx_stub_status_access_log: "off"
 ```
 
+### Global Logging & Logrotate
+
+Both `main` and the 36-field Grafana Cloud `json_analytics` (`escape=json`) log formats are always defined in the `http` block of `nginx.conf`. Switch global access logging and logrotate retention with:
+
+```yaml
+# Global Nginx logging (applied once in the http block)
+nginx_access_log_format: "main"                  # "main" or "json_analytics"
+nginx_access_log_path: "/var/log/nginx/access.log"
+nginx_error_log_path: "/var/log/nginx/error.log"
+nginx_error_log_level: "warn"
+
+# Logrotate management (/etc/logrotate.d/nginx)
+nginx_logrotate_enabled: true
+nginx_logrotate_rotate: 14                       # Positive integer retention count
+nginx_logrotate_frequency: "daily"               # "daily", "weekly", or "monthly"
+nginx_logrotate_compress: true                   # Emits nocompress explicitly when false
+nginx_logrotate_delaycompress: true              # Applied only when compress is true
+nginx_logrotate_dateext: false
+nginx_logrotate_create_mode: "0640"
+nginx_logrotate_log_paths:
+  - "/var/log/nginx/*.log"
+```
+
+Example snippet for Grafana-compatible JSON access logs with 7-day retention:
+
+```yaml
+nginx_access_log_format: "json_analytics"
+nginx_access_log_path: "/var/log/nginx/json_access.log"
+nginx_logrotate_rotate: 7
+```
+
 ### Virtual Hosts (`nginx_sites`)
 
 Each item in `nginx_sites` supports:

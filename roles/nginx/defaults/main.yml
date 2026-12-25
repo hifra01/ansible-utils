@@ -81,3 +81,20 @@ nginx_stub_status_allow:
   - "127.0.0.1"
   - "::1"
 nginx_stub_status_access_log: "off"
+
+# Global Nginx logging configuration (applied once in the http block of nginx.conf)
+nginx_access_log_format: "main"
+nginx_access_log_path: "/var/log/nginx/access.log"
+nginx_error_log_path: "/var/log/nginx/error.log"
+nginx_error_log_level: "warn"
+
+# Nginx logrotate configuration (/etc/logrotate.d/nginx)
+nginx_logrotate_enabled: true
+nginx_logrotate_rotate: 14
+nginx_logrotate_frequency: "daily"
+nginx_logrotate_compress: true
+nginx_logrotate_delaycompress: true
+nginx_logrotate_dateext: false
+nginx_logrotate_create_mode: "0640"
+nginx_logrotate_log_paths:
+  - "/var/log/nginx/*.log"

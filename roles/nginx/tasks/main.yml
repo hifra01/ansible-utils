@@ -30,8 +30,36 @@
       - nginx_stub_status_allow is sequence
       - nginx_stub_status_access_log is string
       - nginx_stub_status_access_log | length > 0
+      - nginx_access_log_format in ['main', 'json_analytics']
+      - nginx_access_log_path is string
+      - nginx_access_log_path | length > 0
+      - nginx_error_log_path is string
+      - nginx_error_log_path | length > 0
+      - nginx_error_log_level in ['debug', 'info', 'notice', 'warn', 'error', 'crit', 'alert', 'emerg']
+      - nginx_logrotate_enabled is boolean
     fail_msg: "Invalid global Nginx configuration parameters provided."
     quiet: true
+
+- name: Assert valid Nginx logrotate configuration
+  ansible.builtin.assert:
+    that:
+      - nginx_logrotate_rotate is integer
+      - nginx_logrotate_rotate is not boolean
+      - nginx_logrotate_rotate >= 1
+      - nginx_logrotate_frequency in ['daily', 'weekly', 'monthly']
+      - nginx_logrotate_compress is boolean
+      - nginx_logrotate_delaycompress is boolean
+      - nginx_logrotate_dateext is boolean
+      - nginx_logrotate_create_mode is string
+      - nginx_logrotate_create_mode is match('^0?[0-7]{3,4}$')
+      - nginx_logrotate_log_paths is sequence
+      - nginx_logrotate_log_paths is not string
+      - nginx_logrotate_log_paths | length > 0
+      - nginx_logrotate_log_paths | reject('string') | list | length == 0
+      - nginx_logrotate_log_paths | select('equalto', '') | list | length == 0
+    fail_msg: "Invalid Nginx logrotate configuration parameters provided."
+    quiet: true
+  when: nginx_logrotate_enabled | bool
 
 - name: Assert valid site configurations
   ansible.builtin.assert:
@@ -196,6 +224,19 @@
     dest: "{{ nginx_config_dir }}/nginx.conf"
     mode: '0644'
   notify: "validate and restart nginx"
+
+- name: Ensure logrotate package is installed
+  ansible.builtin.package:
+    name: "{{ nginx_logrotate_package }}"
+    state: present
+  when: nginx_logrotate_enabled | bool
+
+- name: Configure Nginx logrotate policy
+  ansible.builtin.template:
+    src: nginx.logrotate.j2
+    dest: /etc/logrotate.d/nginx
+    mode: '0644'
+  when: nginx_logrotate_enabled | bool
 
 - name: Deploy enabled sites configurations
   ansible.builtin.template:
