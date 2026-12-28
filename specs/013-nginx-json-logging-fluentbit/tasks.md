@@ -146,3 +146,10 @@ Task: "T015 [P] [US3] Register nginx_access_json parser in roles/fluentbit/templ
 3. Add User Story 2 (`T009`–`T013`) → Nginx logrotate retention verified.
 4. Add User Story 3 (`T014`–`T019`) → Fluent Bit JSON parsing & forwarding verified.
 5. Complete Polish (`T020`–`T023`) → Docs updated, `yamllint .` + `ansible-lint` clean, full 16-job `./test-matrix.sh -r nginx,fluentbit` matrix green.
+
+---
+
+## Phase 7: Convergence
+
+- [X] T024 Update Supported Platforms list in `roles/nginx/README.md` to include Ubuntu 26.04, Debian 13, and Rocky Linux 10 per FR-014 (partial)
+- [X] T025 Update Supported Platforms list in `roles/fluentbit/README.md` to include Ubuntu 26.04, Debian 13, and Rocky Linux 10 per FR-014 (partial)

@@ -15,8 +15,8 @@ Supported Platforms
 -------------------
 
 This role is compatible with:
-* **Debian / Ubuntu**: Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Debian 12 (Bookworm)
-* **RedHat / Rocky Linux**: Rocky Linux 8, Rocky Linux 9, AlmaLinux 8/9, RHEL 8/9
+* **Debian / Ubuntu**: Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12 (Bookworm), Debian 13 (Trixie)
+* **RedHat / Rocky Linux**: Rocky Linux 8, Rocky Linux 9, Rocky Linux 10, AlmaLinux 8/9/10, RHEL 8/9/10
 
 Requirements
 ------------

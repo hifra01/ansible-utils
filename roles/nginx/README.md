@@ -6,9 +6,12 @@ Ansible role for installing, hardening, and configuring Nginx with dynamic virtu
 
 - Ubuntu 22.04 (Jammy)
 - Ubuntu 24.04 (Noble)
+- Ubuntu 26.04 (Resolute)
 - Debian 12 (Bookworm)
+- Debian 13 (Trixie)
 - Rocky Linux 8 / RHEL 8 / AlmaLinux 8
 - Rocky Linux 9 / RHEL 9 / AlmaLinux 9
+- Rocky Linux 10 / RHEL 10 / AlmaLinux 10
 
 ## Requirements
 
