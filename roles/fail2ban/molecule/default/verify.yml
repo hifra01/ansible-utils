@@ -1,0 +1,138 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert fail2ban package is installed
+      ansible.builtin.assert:
+        that:
+          - "'fail2ban' in ansible_facts.packages"
+        fail_msg: "fail2ban package is not installed."
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert fail2ban service is running and enabled
+      ansible.builtin.assert:
+        that:
+          - "'fail2ban.service' in ansible_facts.services"
+          - ansible_facts.services['fail2ban.service'].state == 'running'
+          - ansible_facts.services['fail2ban.service'].status == 'enabled'
+        fail_msg: "fail2ban.service is not running and enabled."
+
+    - name: Stat managed Fail2ban drop-in file
+      ansible.builtin.stat:
+        path: /etc/fail2ban/jail.d/99-fail2ban.local
+      register: _fail2ban_dropin_stat
+
+    - name: Assert managed drop-in file exists with expected ownership and mode
+      ansible.builtin.assert:
+        that:
+          - _fail2ban_dropin_stat.stat.exists
+          - _fail2ban_dropin_stat.stat.pw_name == 'root'
+          - _fail2ban_dropin_stat.stat.gr_name == 'root'
+          - _fail2ban_dropin_stat.stat.mode == '0644'
+
+    - name: Read managed Fail2ban drop-in file
+      ansible.builtin.slurp:
+        src: /etc/fail2ban/jail.d/99-fail2ban.local
+      register: _fail2ban_dropin_raw
+
+    - name: Assert managed drop-in file contains expected sections and settings
+      ansible.builtin.assert:
+        that:
+          - "'[DEFAULT]' in _fail2ban_dropin_text"
+          - "'bantime = 1h' in _fail2ban_dropin_text"
+          - "'findtime = 15m' in _fail2ban_dropin_text"
+          - "'maxretry = 3' in _fail2ban_dropin_text"
+          - "'ignoreip = 127.0.0.1/8 ::1 10.0.0.0/8' in _fail2ban_dropin_text"
+          - "'backend = systemd' in _fail2ban_dropin_text"
+          - "'[sshd]' in _fail2ban_dropin_text"
+          - "'enabled = true' in _fail2ban_dropin_text"
+          - "'port = 2222' in _fail2ban_dropin_text"
+          - "'[custom-test]' in _fail2ban_dropin_text"
+          - "'enabled = false' in _fail2ban_dropin_text"
+          - "'port = 8080' in _fail2ban_dropin_text"
+          - "'maxretry = 4' in _fail2ban_dropin_text"
+      vars:
+        _fail2ban_dropin_text: "{{ _fail2ban_dropin_raw.content | b64decode }}"
+
+    - name: Read vendor /etc/fail2ban/jail.conf
+      ansible.builtin.slurp:
+        src: /etc/fail2ban/jail.conf
+      register: _fail2ban_vendor_raw
+
+    - name: Assert vendor /etc/fail2ban/jail.conf is untouched by the role
+      ansible.builtin.assert:
+        that:
+          - "'Ansible managed' not in (_fail2ban_vendor_raw.content | b64decode)"
+        fail_msg: "Vendor /etc/fail2ban/jail.conf appears to have been modified by Ansible."
+
+    - name: Validate Fail2ban configuration syntax
+      ansible.builtin.command: fail2ban-client -t
+      changed_when: false
+
+    - name: Check Fail2ban status includes sshd jail
+      ansible.builtin.command: fail2ban-client status
+      register: _fail2ban_status
+      changed_when: false
+
+    - name: Assert sshd jail is active
+      ansible.builtin.assert:
+        that:
+          - "'sshd' in _fail2ban_status.stdout"
+        fail_msg: "sshd jail is not active in fail2ban-client status: {{ _fail2ban_status.stdout }}"
+
+    - name: Query effective sshd bantime
+      ansible.builtin.command: fail2ban-client get sshd bantime
+      register: _fail2ban_bantime
+      changed_when: false
+
+    - name: Query effective sshd findtime
+      ansible.builtin.command: fail2ban-client get sshd findtime
+      register: _fail2ban_findtime
+      changed_when: false
+
+    - name: Query effective sshd maxretry
+      ansible.builtin.command: fail2ban-client get sshd maxretry
+      register: _fail2ban_maxretry
+      changed_when: false
+
+    - name: Query effective sshd ignoreip
+      ansible.builtin.command: fail2ban-client get sshd ignoreip
+      register: _fail2ban_ignoreip
+      changed_when: false
+
+    - name: Assert effective sshd jail values match converged policy
+      ansible.builtin.assert:
+        that:
+          - "'3600' in _fail2ban_bantime.stdout"
+          - "'900' in _fail2ban_findtime.stdout"
+          - "'3' in _fail2ban_maxretry.stdout"
+          - "'10.0.0.0/8' in _fail2ban_ignoreip.stdout"
+        fail_msg: >-
+          Effective sshd policy mismatch: bantime={{ _fail2ban_bantime.stdout }},
+          findtime={{ _fail2ban_findtime.stdout }}, maxretry={{ _fail2ban_maxretry.stdout }},
+          ignoreip={{ _fail2ban_ignoreip.stdout }}
+
+    - name: Verify pre-flight validation rejects invalid fail2ban_maxretry
+      block:
+        - name: Attempt to run fail2ban role with maxretry set to 0
+          ansible.builtin.include_role:
+            name: hifra01.utils.fail2ban
+          vars:
+            fail2ban_maxretry: 0
+
+        - name: Fail if invalid maxretry did not raise validation error
+          ansible.builtin.fail:
+            msg: "Pre-flight validation failed to reject fail2ban_maxretry: 0."
+      rescue:
+        - name: Confirm validation rejected invalid maxretry
+          ansible.builtin.assert:
+            that:
+              - "'Invalid Fail2ban configuration' in (ansible_failed_result.msg | default(''))"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result }}"

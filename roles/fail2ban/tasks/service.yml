@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for fail2ban service management
+
+- name: Ensure Fail2ban service state and boot enablement
+  ansible.builtin.service:
+    name: "{{ fail2ban_service_name }}"
+    enabled: "{{ fail2ban_service_enabled }}"
+    state: "{{ fail2ban_service_state }}"

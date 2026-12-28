@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for fail2ban pre-flight validation
+
+- name: Validate global Fail2ban policy variables
+  ansible.builtin.assert:
+    that:
+      - fail2ban_config_file is string and (fail2ban_config_file | trim | length > 0)
+      - fail2ban_maxretry is integer and fail2ban_maxretry is not boolean and fail2ban_maxretry >= 1
+      - (fail2ban_bantime | string | trim) is match('^(-1|([1-9][0-9]*[smhdwy]?\s*)+)$')
+      - (fail2ban_findtime | string | trim) is match('^([1-9][0-9]*[smhdwy]?\s*)+$')
+      - fail2ban_backend is string and (fail2ban_backend | trim | length > 0)
+      - fail2ban_ignoreip is sequence and fail2ban_ignoreip is not string and (fail2ban_ignoreip | length > 0)
+      - fail2ban_ignoreip | select('string') | map('trim') | reject('equalto', '') | list | length == fail2ban_ignoreip | length
+      - fail2ban_sshd_enabled is boolean
+      - fail2ban_service_enabled is boolean
+      - fail2ban_service_state in ['started', 'stopped']
+      - fail2ban_jails is mapping
+    fail_msg: >-
+      Invalid Fail2ban configuration. Check fail2ban_maxretry (integer >= 1),
+      fail2ban_bantime (positive duration or -1), fail2ban_findtime (positive duration),
+      fail2ban_backend, fail2ban_ignoreip (non-empty list of strings),
+      fail2ban_service_state ('started' or 'stopped'), and fail2ban_jails (mapping).
+
+- name: Validate SSH jail configuration variables
+  ansible.builtin.assert:
+    that:
+      - >-
+        (fail2ban_sshd_port is string and (fail2ban_sshd_port | trim | length > 0)) or
+        (fail2ban_sshd_port is integer and fail2ban_sshd_port is not boolean and
+        fail2ban_sshd_port >= 1 and fail2ban_sshd_port <= 65535)
+    fail_msg: "fail2ban_sshd_port must be a non-empty string or an integer between 1 and 65535 when fail2ban_sshd_enabled is true."
+  when: fail2ban_sshd_enabled
+
+- name: Validate optional SSH jail overrides
+  ansible.builtin.assert:
+    that:
+      - >-
+        (fail2ban_sshd_bantime | default('') | string | trim | length == 0) or
+        ((fail2ban_sshd_bantime | string | trim) is match('^(-1|([1-9][0-9]*[smhdwy]?\s*)+)$'))
+      - >-
+        (fail2ban_sshd_findtime | default('') | string | trim | length == 0) or
+        ((fail2ban_sshd_findtime | string | trim) is match('^([1-9][0-9]*[smhdwy]?\s*)+$'))
+      - >-
+        (fail2ban_sshd_maxretry is none) or
+        (fail2ban_sshd_maxretry | string | trim | length == 0) or
+        (fail2ban_sshd_maxretry is integer and fail2ban_sshd_maxretry is not boolean and
+        fail2ban_sshd_maxretry >= 1)
+    fail_msg: >-
+      Invalid sshd override. fail2ban_sshd_bantime must be empty, -1, or a positive duration;
+      fail2ban_sshd_findtime must be empty or a positive duration;
+      fail2ban_sshd_maxretry must be empty/null or an integer >= 1.
+
+- name: Validate custom Fail2ban jails
+  ansible.builtin.assert:
+    that:
+      - fail2ban_jail.key is string and (fail2ban_jail.key | trim | length > 0)
+      - fail2ban_jail.key not in ['DEFAULT', 'sshd']
+      - fail2ban_jail.value is mapping
+      - >-
+        ('maxretry' not in fail2ban_jail.value) or
+        (fail2ban_jail.value.maxretry is integer and
+        fail2ban_jail.value.maxretry is not boolean and
+        fail2ban_jail.value.maxretry >= 1)
+      - >-
+        ('bantime' not in fail2ban_jail.value) or
+        ((fail2ban_jail.value.bantime | string | trim) is match('^(-1|([1-9][0-9]*[smhdwy]?\s*)+)$'))
+      - >-
+        ('findtime' not in fail2ban_jail.value) or
+        ((fail2ban_jail.value.findtime | string | trim) is match('^([1-9][0-9]*[smhdwy]?\s*)+$'))
+    fail_msg: >-
+      Invalid custom jail '{{ fail2ban_jail.key }}'. Jail names must be non-empty and not
+      'DEFAULT' or 'sshd'; values must be mappings with valid bantime, findtime, and maxretry.
+  loop: "{{ fail2ban_jails | dict2items }}"
+  loop_control:
+    loop_var: fail2ban_jail
+    label: "{{ fail2ban_jail.key }}"

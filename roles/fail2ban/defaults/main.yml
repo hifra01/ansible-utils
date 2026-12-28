@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT-0
+---
+# defaults file for fail2ban
+
+# Managed high-priority drop-in configuration path (loads after jail.conf and distro jail.d/*.conf)
+fail2ban_config_file: "/etc/fail2ban/jail.d/99-fail2ban.local"
+
+# Global ban duration (supports Fail2ban durations like "10m", "1h", "1d", integer seconds, or "-1" for permanent)
+fail2ban_bantime: "10m"
+
+# Global observation window for counting failed authentication attempts
+fail2ban_findtime: "10m"
+
+# Global maximum number of failed attempts allowed before banning an IP
+fail2ban_maxretry: 5
+
+# IP addresses, CIDR ranges, or hostnames exempt from banning
+fail2ban_ignoreip:
+  - "127.0.0.1/8"
+  - "::1"
+
+# Log monitoring backend ("systemd" works on minimal hosts without /var/log/auth.log)
+fail2ban_backend: "systemd"
+
+# Optional firewall ban action override; leave empty to preserve the OS distribution default
+fail2ban_banaction: ""
+
+# Enable or disable the default sshd jail
+fail2ban_sshd_enabled: true
+
+# SSH port(s) monitored by the sshd jail (e.g. "ssh", "2222", "ssh,2222")
+fail2ban_sshd_port: "ssh"
+
+# Optional sshd-specific overrides (omit/empty inherits [DEFAULT])
+fail2ban_sshd_bantime: ""
+fail2ban_sshd_findtime: ""
+fail2ban_sshd_maxretry: null
+
+# Optional additional custom jails: { jail_name: { option: value } }
+fail2ban_jails: {}
+
+# Fail2ban service management
+fail2ban_service_enabled: true
+fail2ban_service_state: "started"

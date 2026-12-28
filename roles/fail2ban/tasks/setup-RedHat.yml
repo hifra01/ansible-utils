@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for fail2ban setup on RedHat/Rocky
+
+- name: Install EPEL release repository
+  ansible.builtin.package:
+    name: epel-release
+    state: present
+  register: _fail2ban_epel_install
+  retries: 3
+  delay: 5
+  until: _fail2ban_epel_install is succeeded
+
+- name: Install Fail2ban packages on RedHat family
+  ansible.builtin.package:
+    name: "{{ fail2ban_packages }}"
+    state: present

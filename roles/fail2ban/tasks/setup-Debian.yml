@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for fail2ban setup on Debian/Ubuntu
+
+- name: Update APT cache before installing Fail2ban
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install Fail2ban packages on Debian family
+  ansible.builtin.package:
+    name: "{{ fail2ban_packages }}"
+    state: present
