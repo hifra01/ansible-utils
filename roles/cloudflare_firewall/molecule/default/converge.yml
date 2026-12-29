@@ -1,0 +1,12 @@
+---
+- name: Converge
+  hosts: all
+  become: true
+  tasks:
+    - name: Apply cloudflare_firewall role
+      ansible.builtin.include_role:
+        name: hifra01.utils.cloudflare_firewall
+      vars:
+        cloudflare_firewall_ssh_port: 2222
+        cloudflare_firewall_allow_private_ips: true
+        cloudflare_firewall_auto_update_enabled: true

@@ -44,6 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       apt_mirror: ${{ steps.filter.outputs.apt_mirror }}
+      cloudflare_firewall: ${{ steps.filter.outputs.cloudflare_firewall }}
       consul: ${{ steps.filter.outputs.consul }}
       datetime: ${{ steps.filter.outputs.datetime }}
       disk_mount: ${{ steps.filter.outputs.disk_mount }}
@@ -71,6 +72,8 @@ jobs:
           filters: |
             apt_mirror:
               - 'roles/apt_mirror/**'
+            cloudflare_firewall:
+              - 'roles/cloudflare_firewall/**'
             consul:
               - 'roles/consul/**'
             datetime:
@@ -114,6 +117,7 @@ jobs:
       matrix:
         role:
           - apt_mirror
+          - cloudflare_firewall
           - consul
           - datetime
           - disk_mount
@@ -175,6 +179,7 @@ jobs:
           fi
           case "${{ matrix.role }}" in
             apt_mirror)  changed="${{ needs.detect-changes.outputs.apt_mirror }}" ;;
+            cloudflare_firewall) changed="${{ needs.detect-changes.outputs.cloudflare_firewall }}" ;;
             consul)      changed="${{ needs.detect-changes.outputs.consul }}" ;;
             datetime)    changed="${{ needs.detect-changes.outputs.datetime }}" ;;
             disk_mount)  changed="${{ needs.detect-changes.outputs.disk_mount }}" ;;

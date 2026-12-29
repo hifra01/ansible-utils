@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MIT-0
+---
+# Pre-flight variable validation for cloudflare_firewall
+
+- name: Validate boolean role variables
+  ansible.builtin.assert:
+    that:
+      - cloudflare_firewall_ipv6_enabled is boolean
+      - cloudflare_firewall_auto_update_enabled is boolean
+      - cloudflare_firewall_ssh_enabled is boolean
+      - cloudflare_firewall_allow_private_ips is boolean
+    fail_msg: >-
+      Boolean flags (cloudflare_firewall_ipv6_enabled, cloudflare_firewall_auto_update_enabled,
+      cloudflare_firewall_ssh_enabled, cloudflare_firewall_allow_private_ips) must be true or false.
+    quiet: true
+
+- name: Validate Cloudflare ports, URLs, and update schedule
+  ansible.builtin.assert:
+    that:
+      - cloudflare_firewall_ports is sequence
+      - cloudflare_firewall_ports is not string
+      - cloudflare_firewall_ports | length > 0
+      - cloudflare_firewall_ipv4_url is string
+      - cloudflare_firewall_ipv4_url is match('^(https?|file)://.+')
+      - not cloudflare_firewall_ipv6_enabled or (cloudflare_firewall_ipv6_url is string and cloudflare_firewall_ipv6_url is match('^(https?|file)://.+'))
+      - cloudflare_firewall_auto_update_schedule is string
+      - cloudflare_firewall_auto_update_schedule | trim | length > 0
+      - cloudflare_firewall_auto_update_randomized_delay is string
+      - cloudflare_firewall_auto_update_randomized_delay | trim | length > 0
+    fail_msg: "Invalid Cloudflare firewall port list, feed URL, or systemd timer schedule."
+    quiet: true
+
+- name: Validate each Cloudflare web port
+  ansible.builtin.assert:
+    that:
+      - cf_port is integer
+      - cf_port is not boolean
+      - cf_port >= 1
+      - cf_port <= 65535
+    fail_msg: "Invalid port '{{ cf_port }}' in cloudflare_firewall_ports; must be an integer between 1 and 65535."
+    quiet: true
+  loop: "{{ cloudflare_firewall_ports }}"
+  loop_control:
+    loop_var: cf_port
+
+- name: Validate SSH port and allowed CIDR list
+  ansible.builtin.assert:
+    that:
+      - cloudflare_firewall_ssh_port is integer
+      - cloudflare_firewall_ssh_port is not boolean
+      - cloudflare_firewall_ssh_port >= 1
+      - cloudflare_firewall_ssh_port <= 65535
+      - cloudflare_firewall_ssh_allowed_cidrs is sequence
+      - cloudflare_firewall_ssh_allowed_cidrs is not string
+    fail_msg: "cloudflare_firewall_ssh_port must be 1..65535 and cloudflare_firewall_ssh_allowed_cidrs must be a list."
+    quiet: true
+
+- name: Validate each SSH allowed CIDR entry
+  ansible.builtin.assert:
+    that:
+      - ssh_cidr is string
+      - ssh_cidr | trim | length > 0
+      - >-
+        ssh_cidr is match('^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$') or
+        ssh_cidr is match('^[0-9A-Fa-f:]+/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$')
+    fail_msg: "Invalid CIDR '{{ ssh_cidr }}' in cloudflare_firewall_ssh_allowed_cidrs."
+    quiet: true
+  loop: "{{ cloudflare_firewall_ssh_allowed_cidrs }}"
+  loop_control:
+    loop_var: ssh_cidr
+
+- name: Validate private IP CIDR and port lists
+  ansible.builtin.assert:
+    that:
+      - cloudflare_firewall_private_cidrs is sequence
+      - cloudflare_firewall_private_cidrs is not string
+      - not cloudflare_firewall_allow_private_ips or (cloudflare_firewall_private_cidrs | length > 0)
+      - cloudflare_firewall_private_ports is sequence
+      - cloudflare_firewall_private_ports is not string
+    fail_msg: >-
+      cloudflare_firewall_private_cidrs must be a non-empty list when cloudflare_firewall_allow_private_ips is true,
+      and cloudflare_firewall_private_ports must be a list.
+    quiet: true
+
+- name: Validate each private IP CIDR entry
+  ansible.builtin.assert:
+    that:
+      - priv_cidr is string
+      - priv_cidr | trim | length > 0
+      - >-
+        priv_cidr is match('^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$') or
+        priv_cidr is match('^[0-9A-Fa-f:]+/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$')
+    fail_msg: "Invalid CIDR '{{ priv_cidr }}' in cloudflare_firewall_private_cidrs."
+    quiet: true
+  loop: "{{ cloudflare_firewall_private_cidrs }}"
+  loop_control:
+    loop_var: priv_cidr
+
+- name: Validate each private port entry
+  ansible.builtin.assert:
+    that:
+      - >-
+        ((priv_port is integer and priv_port is not boolean and priv_port >= 1 and priv_port <= 65535) or
+         (priv_port is string and priv_port is match('^[0-9]{1,5}/(tcp|udp)$') and
+          (priv_port.split('/')[0] | int >= 1) and (priv_port.split('/')[0] | int <= 65535)))
+    fail_msg: "Invalid entry '{{ priv_port }}' in cloudflare_firewall_private_ports; expected integer 1..65535 or '<port>/<tcp|udp>'."
+    quiet: true
+  loop: "{{ cloudflare_firewall_private_ports }}"
+  loop_control:
+    loop_var: priv_port

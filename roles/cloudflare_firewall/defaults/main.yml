@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT-0
+---
+# defaults file for cloudflare_firewall
+
+# TCP ports allowed exclusively from Cloudflare IP ranges
+cloudflare_firewall_ports:
+  - 80
+  - 443
+
+# Official Cloudflare IPv4 and IPv6 CIDR feed URLs
+cloudflare_firewall_ipv4_url: "https://www.cloudflare.com/ips-v4"
+cloudflare_firewall_ipv6_url: "https://www.cloudflare.com/ips-v6"
+
+# Whether to manage Cloudflare IPv6 allow rules
+cloudflare_firewall_ipv6_enabled: true
+
+# Recurring systemd timer settings for automatic Cloudflare IP synchronization
+cloudflare_firewall_auto_update_enabled: true
+cloudflare_firewall_auto_update_schedule: "weekly"
+cloudflare_firewall_auto_update_randomized_delay: "1h"
+
+# SSH administrative access settings (staged prior to firewall activation)
+cloudflare_firewall_ssh_enabled: true
+cloudflare_firewall_ssh_port: 22
+# Optional source CIDR restrictions for managed SSH access ([] = allow from any source)
+cloudflare_firewall_ssh_allowed_cidrs: []
+
+# Private/internal network allowlisting settings
+cloudflare_firewall_allow_private_ips: false
+cloudflare_firewall_private_cidrs:
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "192.168.0.0/16"
+# Optional port/protocol restrictions for private CIDRs ([] = all ports/protocols).
+# Entries may be integers (e.g. 9100 -> TCP) or "<port>/<tcp|udp>" strings (e.g. "53/udp").
+cloudflare_firewall_private_ports: []

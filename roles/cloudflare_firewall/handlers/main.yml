@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT-0
+---
+# handlers file for cloudflare_firewall
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  listen: "reload systemd"
+
+- name: Reload firewalld configuration
+  ansible.builtin.command: firewall-cmd --reload
+  changed_when: true
+  listen: "reload firewalld"

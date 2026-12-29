@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: MIT-0
+---
+# Deploy updater script, run initial Cloudflare IP sync, and manage systemd timer
+
+- name: Ensure /etc/cloudflare-firewall directory exists
+  ansible.builtin.file:
+    path: /etc/cloudflare-firewall
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Render Cloudflare firewall updater configuration
+  ansible.builtin.template:
+    src: config.env.j2
+    dest: /etc/cloudflare-firewall/config.env
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Deploy Cloudflare firewall updater script
+  ansible.builtin.template:
+    src: cloudflare-firewall-update.sh.j2
+    dest: /usr/local/sbin/cloudflare-firewall-update
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Synchronize Cloudflare IP firewall rules
+  ansible.builtin.command: /usr/local/sbin/cloudflare-firewall-update
+  register: _cloudflare_firewall_sync
+  changed_when: "'CHANGED' in _cloudflare_firewall_sync.stdout_lines"
+
+- name: Deploy cloudflare-firewall-update systemd service unit
+  ansible.builtin.template:
+    src: cloudflare-firewall-update.service.j2
+    dest: /etc/systemd/system/cloudflare-firewall-update.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: "reload systemd"
+
+- name: Deploy cloudflare-firewall-update systemd timer unit
+  ansible.builtin.template:
+    src: cloudflare-firewall-update.timer.j2
+    dest: /etc/systemd/system/cloudflare-firewall-update.timer
+    owner: root
+    group: root
+    mode: '0644'
+  notify: "reload systemd"
+
+- name: Flush handlers to reload systemd before managing timer
+  ansible.builtin.meta: flush_handlers
+
+- name: Manage cloudflare-firewall-update systemd timer state
+  ansible.builtin.systemd_service:
+    name: cloudflare-firewall-update.timer
+    enabled: "{{ cloudflare_firewall_auto_update_enabled | bool }}"
+    state: "{{ 'started' if (cloudflare_firewall_auto_update_enabled | bool) else 'stopped' }}"

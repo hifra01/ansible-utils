@@ -1,0 +1,91 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install Python 3.9 on RHEL/Rocky 8
+      ansible.builtin.raw: |
+        if [ -f /etc/redhat-release ] && grep -q 'release 8' /etc/redhat-release; then
+          command -v python3.9 >/dev/null 2>&1 || dnf install -y python39
+        fi
+      changed_when: false
+
+    - name: Gather facts to detect OS
+      ansible.builtin.setup:
+
+    - name: Use Python 3.9 on RHEL/Rocky 8 targets
+      ansible.builtin.set_fact:
+        ansible_python_interpreter: /usr/bin/python3.9
+      when:
+        - ansible_facts.os_family == 'RedHat'
+        - ansible_facts.distribution_major_version | int == 8
+        - ansible_facts.distribution != 'Fedora'
+
+    - name: Update APT cache on Debian-family targets
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+
+    - name: Pre-install UFW and add manual rules on Ubuntu
+      when: ansible_facts.distribution == 'Ubuntu'
+      block:
+        - name: Install UFW on Ubuntu
+          ansible.builtin.apt:
+            name: ufw
+            state: present
+
+        - name: Add pre-existing manual UFW rules
+          ansible.builtin.shell: |
+            set -euo pipefail
+            ufw allow 9100/tcp comment 'manual:exporter'
+            ufw allow from 198.51.100.10 to any comment 'manual:admin-ip'
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+    - name: Pre-install nftables and add manual rules on Debian
+      when: ansible_facts.distribution == 'Debian'
+      block:
+        - name: Install nftables on Debian
+          ansible.builtin.apt:
+            name: nftables
+            state: present
+
+        - name: Add pre-existing manual nftables rules
+          ansible.builtin.shell: |
+            set -euo pipefail
+            cat >> /etc/nftables.conf <<'EOF'
+            add table inet filter
+            add chain inet filter input { type filter hook input priority filter; policy accept; }
+            add rule inet filter input tcp dport 9100 accept comment "manual:exporter"
+            add rule inet filter input ip saddr 198.51.100.10 accept comment "manual:admin-ip"
+            EOF
+            nft -f /etc/nftables.conf
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+    - name: Pre-install firewalld and add manual rules on RedHat-family
+      when: ansible_facts.os_family == 'RedHat'
+      block:
+        - name: Install firewalld on RedHat-family
+          ansible.builtin.package:
+            name: firewalld
+            state: present
+
+        - name: Start firewalld service
+          ansible.builtin.systemd_service:
+            name: firewalld
+            enabled: true
+            state: started
+
+        - name: Add pre-existing manual firewalld rules
+          ansible.builtin.shell: |
+            set -euo pipefail
+            firewall-cmd --permanent --add-port=9100/tcp
+            firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="198.51.100.10/32" accept'
+            firewall-cmd --reload
+          args:
+            executable: /bin/bash
+          changed_when: true

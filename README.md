@@ -12,6 +12,7 @@ Each role has its own `README.md` documenting variables, defaults, and playbook 
 | Role | Description | Supported OS Families |
 | --- | --- | --- |
 | [`apt_mirror`](roles/apt_mirror/README.md) | Override APT mirrors (legacy `.list` and DEB822 `.sources`) | Debian |
+| [`cloudflare_firewall`](roles/cloudflare_firewall/README.md) | Restrict HTTP/HTTPS (80/443) to Cloudflare IPs using UFW/`nftables`/`firewalld` without affecting manual rules | Debian, RedHat |
 | [`consul`](roles/consul/README.md) | HashiCorp Consul (server/client mode and advertised services) | Debian, RedHat |
 | [`datetime`](roles/datetime/README.md) | Install `tzdata` and configure system timezone | Debian, RedHat, Alpine, Archlinux |
 | [`disk_mount`](roles/disk_mount/README.md) | Partition, format, and persistently mount block devices via `/etc/fstab` | Debian, RedHat |

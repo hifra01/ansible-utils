@@ -69,6 +69,7 @@ and respect `.specify/memory/constitution.md` as the governing project principle
 | Role | Purpose | OS families |
 |---|---|---|
 | `apt_mirror` | Override APT mirrors (legacy `.list` and DEB822 `.sources`) | Debian only |
+| `cloudflare_firewall` | Restrict HTTP/HTTPS (80/443) to Cloudflare IPs using UFW/`nftables`/`firewalld` without affecting manual rules | Debian, RedHat |
 | `consul` | HashiCorp Consul (server/client mode, advertised services) | Debian, RedHat |
 | `datetime` | Install `tzdata`, set timezone (`datetime_tz`) | Debian, RedHat, Alpine, Archlinux |
 | `disk_mount` | Partition, format, and persistently mount block devices via `/etc/fstab` | Debian, RedHat |

@@ -1,0 +1,11 @@
+# Managed by Ansible (hifra01.utils.cloudflare_firewall)
+[Unit]
+Description=Periodically synchronize Cloudflare IP firewall rules
+
+[Timer]
+OnCalendar={{ cloudflare_firewall_auto_update_schedule }}
+RandomizedDelaySec={{ cloudflare_firewall_auto_update_randomized_delay }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
