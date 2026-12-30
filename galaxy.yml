@@ -80,6 +80,7 @@ build_ignore:
     - "specs/**"
     - "test-matrix.sh"
     - "*.tar.gz"
+    - "AGENTS.md"
 
 # A dict controlling use of manifest directives used in building the collection artifact. The key 'directives' is a
 # list of MANIFEST.in style
