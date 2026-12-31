@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT-0
+---
+# vars file for nodejs (RedHat family)
+
+# Note: curl is installed conditionally in tasks/prerequisites.yml only when
+# /usr/bin/curl is absent, avoiding conflicts with curl-minimal on Rocky 9/10.
+nodejs_prerequisite_packages:
+  - ca-certificates
+  - git
+  - gzip
+  - tar
+  - xz
+
+nodejs_global_bashrc_path: "/etc/bashrc"
+nodejs_global_zshrc_path: "/etc/zshrc"

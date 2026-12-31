@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for nodejs system-wide shell initialization
+
+- name: Deploy system-wide NVM profile initialization script
+  ansible.builtin.template:
+    src: nvm.sh.j2
+    dest: "{{ nodejs_profile_script_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+  when: nodejs_configure_profile | bool
+
+- name: Check presence of global interactive bash and zsh rc files
+  ansible.builtin.stat:
+    path: "{{ nodejs_rc_path }}"
+  loop:
+    - "{{ nodejs_global_bashrc_path }}"
+    - "{{ nodejs_global_zshrc_path }}"
+  loop_control:
+    loop_var: nodejs_rc_path
+  register: _nodejs_rc_stats
+  when: nodejs_configure_interactive_shells | bool
+
+- name: Configure guarded NVM loader in global interactive shell rc files
+  ansible.builtin.blockinfile:
+    path: "{{ _nodejs_rc_stat.nodejs_rc_path }}"
+    marker: "# {mark} ANSIBLE MANAGED BLOCK - hifra01.utils.nodejs NVM"
+    block: |
+      if ! command -v nvm >/dev/null 2>&1 && [ -r "{{ nodejs_profile_script_path }}" ]; then
+        . "{{ nodejs_profile_script_path }}"
+      fi
+  loop: "{{ _nodejs_rc_stats.results | default([]) }}"
+  loop_control:
+    loop_var: _nodejs_rc_stat
+  when:
+    - nodejs_configure_interactive_shells | bool
+    - _nodejs_rc_stat.stat.exists

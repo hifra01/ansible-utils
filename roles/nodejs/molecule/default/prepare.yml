@@ -1,0 +1,21 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install Python 3.9 on RHEL/Rocky 8
+      ansible.builtin.raw: |
+        if [ -f /etc/redhat-release ] && grep -q 'release 8' /etc/redhat-release; then
+          command -v python3.9 >/dev/null 2>&1 || dnf install -y python39
+        fi
+      changed_when: false
+
+    - name: Gather facts for test user creation
+      ansible.builtin.setup:
+
+    - name: Create unprivileged test user for multi-user verification
+      ansible.builtin.user:
+        name: nodeuser
+        shell: /bin/bash
+        create_home: true
+        state: present

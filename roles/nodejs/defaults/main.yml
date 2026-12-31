@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: MIT-0
+---
+# defaults file for nodejs
+
+# NVM Git release tag or ref to install into nodejs_nvm_dir.
+nodejs_nvm_version: "v0.42.0"
+
+# Shared system-wide installation directory for NVM and installed Node.js runtimes.
+# Must be an absolute path.
+nodejs_nvm_dir: "/usr/local/nvm"
+
+# Git repository URL for NVM (override for internal mirrors).
+nodejs_nvm_repo_url: "https://github.com/nvm-sh/nvm.git"
+
+# Ownership for nodejs_nvm_dir.
+nodejs_nvm_owner: "root"
+nodejs_nvm_group: "root"
+
+# When false (default), nodejs_nvm_dir is read-only (0755 dirs, go-w) for non-root
+# users. When true, grants group write + setgid directory inheritance (2775 / g+w)
+# so members of nodejs_nvm_group can install versions or global packages.
+nodejs_nvm_group_writable: false
+
+# Optional custom Node.js binary download mirror URL (sets NVM_NODEJS_ORG_MIRROR).
+nodejs_nvm_node_mirror: ""
+
+# List of Node.js version specifiers or NVM aliases to install (e.g., "24", "22.14.0", "lts/*").
+nodejs_versions:
+  - "24"
+
+# Node.js version specifier or NVM alias configured as the system-wide default.
+# Automatically included in the install set even if omitted from nodejs_versions.
+nodejs_default_version: "24"
+
+# When false (default), already-installed matching versions are left untouched for
+# fast, strictly idempotent runs. When true, upstream is queried and newer matching
+# minor/patch releases are installed.
+nodejs_upgrade_versions: false
+
+# List of non-default Node.js version specifiers to uninstall.
+# Must not overlap with nodejs_default_version or nodejs_versions.
+nodejs_absent_versions: []
+
+# Global npm packages managed inside the active nodejs_default_version environment.
+# Each entry may be a bare package name string (treated as state: present) or a dict:
+#   - name: pm2
+#     version: "5.4.3"   # optional
+#     state: present     # "present" (default) or "absent"
+nodejs_global_packages: []
+
+# Enable Corepack for the active nodejs_default_version environment.
+# On Node.js 25+ where Corepack is no longer bundled, installs corepack via npm first.
+nodejs_enable_corepack: false
+
+# Optional custom global npm registry URL for the default Node.js environment.
+nodejs_npm_registry: ""
+
+# Expose default Node.js, Corepack, and global package binaries via symlinks in
+# nodejs_symlink_dir so commands work in non-interactive shells, sudo, cron, and systemd.
+nodejs_manage_symlinks: true
+
+# Directory where managed system-wide symlinks are created and pruned.
+# Must be an absolute path on the default PATH.
+nodejs_symlink_dir: "/usr/local/bin"
+
+# When false (default), refuse to overwrite pre-existing unmanaged files or foreign
+# symlinks in nodejs_symlink_dir. Set true to allow replacing them.
+nodejs_force_symlinks: false
+
+# Deploy system-wide shell profile initialization script (nodejs_profile_script_path)
+# so login shells load NVM_DIR and nvm for all users.
+nodejs_configure_profile: true
+
+# Add a guarded source block to global interactive non-login shell rc files
+# (bash and zsh when installed) so interactive non-login shells also load nvm.
+nodejs_configure_interactive_shells: true
+
+# Path to the system-wide NVM profile initialization script.
+# Must be an absolute path.
+nodejs_profile_script_path: "/etc/profile.d/nvm.sh"

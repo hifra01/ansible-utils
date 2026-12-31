@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT-0
+---
+# vars file for nodejs (Debian family)
+
+nodejs_prerequisite_packages:
+  - ca-certificates
+  - curl
+  - git
+  - gzip
+  - tar
+  - xz-utils
+
+nodejs_global_bashrc_path: "/etc/bash.bashrc"
+nodejs_global_zshrc_path: "/etc/zsh/zshrc"

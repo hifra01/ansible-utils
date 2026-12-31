@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for nodejs version management
+
+- name: Compute deduplicated list of desired Node.js versions
+  ansible.builtin.set_fact:
+    _nodejs_desired_versions: "{{ (nodejs_versions + [nodejs_default_version]) | map('string') | map('trim') | unique | list }}"
+    _nodejs_umask: "{{ '0002' if (nodejs_nvm_group_writable | bool) else '0022' }}"
+    _nodejs_nvm_env: >-
+      {{
+        {'NVM_DIR': nodejs_nvm_dir}
+        | combine({'NVM_NODEJS_ORG_MIRROR': nodejs_nvm_node_mirror} if ((nodejs_nvm_node_mirror | default('')) | length > 0) else {})
+      }}
+
+- name: Check local installation status for desired Node.js versions
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask "{{ _nodejs_umask }}"
+    export NVM_DIR="{{ nodejs_nvm_dir }}"
+    # shellcheck disable=SC1091
+    . "$NVM_DIR/nvm.sh" --no-use
+    local_ver="$(nvm version "{{ nodejs_ver }}" 2>/dev/null)" || local_ver='N/A'
+    echo "$local_ver"
+  args:
+    executable: /bin/bash
+  environment: "{{ _nodejs_nvm_env }}"
+  loop: "{{ _nodejs_desired_versions }}"
+  loop_control:
+    loop_var: nodejs_ver
+  register: _nodejs_local_version_checks
+  changed_when: false
+
+- name: Check remote version when nodejs_upgrade_versions is enabled
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export NVM_DIR="{{ nodejs_nvm_dir }}"
+    # shellcheck disable=SC1091
+    . "$NVM_DIR/nvm.sh" --no-use
+    remote_ver="$(nvm version-remote "{{ nodejs_ver }}" 2>/dev/null)" || remote_ver='N/A'
+    echo "$remote_ver"
+  args:
+    executable: /bin/bash
+  environment: "{{ _nodejs_nvm_env }}"
+  loop: "{{ _nodejs_desired_versions }}"
+  loop_control:
+    loop_var: nodejs_ver
+  register: _nodejs_remote_version_checks
+  changed_when: false
+  when: nodejs_upgrade_versions | bool
+
+- name: Determine Node.js versions requiring installation or upgrade
+  ansible.builtin.set_fact:
+    _nodejs_versions_to_install: >-
+      {%- set to_install = [] -%}
+      {%- for idx in range(_nodejs_desired_versions | length) -%}
+        {%- set spec = _nodejs_desired_versions[idx] -%}
+        {%- set local_ver = _nodejs_local_version_checks.results[idx].stdout | trim -%}
+        {%- if local_ver in ['', 'N/A', 'none'] -%}
+          {%- set _ = to_install.append(spec) -%}
+        {%- elif nodejs_upgrade_versions | bool -%}
+          {%- set remote_ver = _nodejs_remote_version_checks.results[idx].stdout | trim -%}
+          {%- if remote_ver not in ['', 'N/A', 'none'] and remote_ver != local_ver -%}
+            {%- set _ = to_install.append(spec) -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ to_install }}
+
+- name: Install missing or outdated Node.js versions via NVM
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask "{{ _nodejs_umask }}"
+    export NVM_DIR="{{ nodejs_nvm_dir }}"
+    # shellcheck disable=SC1091
+    . "$NVM_DIR/nvm.sh" --no-use
+    nvm install --no-progress "{{ nodejs_ver }}"
+  args:
+    executable: /bin/bash
+  environment: "{{ _nodejs_nvm_env }}"
+  loop: "{{ _nodejs_versions_to_install }}"
+  loop_control:
+    loop_var: nodejs_ver
+  changed_when: true
+
+- name: Resolve installed version for nodejs_default_version and current NVM default alias
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export NVM_DIR="{{ nodejs_nvm_dir }}"
+    # shellcheck disable=SC1091
+    . "$NVM_DIR/nvm.sh" --no-use
+    target="$(nvm version "{{ nodejs_default_version }}" 2>/dev/null)" || target='N/A'
+    current_default="$(nvm version default 2>/dev/null)" || current_default='N/A'
+    echo "target=${target}"
+    echo "default=${current_default}"
+  args:
+    executable: /bin/bash
+  environment: "{{ _nodejs_nvm_env }}"
+  register: _nodejs_default_resolution
+  changed_when: false
+
+- name: Store resolved default Node.js version facts
+  ansible.builtin.set_fact:
+    _nodejs_resolved_default: >-
+      {{
+        (_nodejs_default_resolution.stdout_lines | select('match', '^target=') | first)
+        | regex_replace('^target=', '') | trim
+      }}
+    _nodejs_current_default_alias: >-
+      {{
+        (_nodejs_default_resolution.stdout_lines | select('match', '^default=') | first)
+        | regex_replace('^default=', '') | trim
+      }}
+
+- name: Verify resolved default Node.js version exists
+  ansible.builtin.assert:
+    that:
+      - _nodejs_resolved_default not in ['', 'N/A', 'none']
+    fail_msg: "Failed to resolve installed Node.js version for nodejs_default_version='{{ nodejs_default_version }}'."
+
+- name: Set NVM default alias when different from resolved default version
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask "{{ _nodejs_umask }}"
+    export NVM_DIR="{{ nodejs_nvm_dir }}"
+    # shellcheck disable=SC1091
+    . "$NVM_DIR/nvm.sh" --no-use
+    nvm alias default "{{ _nodejs_resolved_default }}"
+  args:
+    executable: /bin/bash
+  environment: "{{ _nodejs_nvm_env }}"
+  when: _nodejs_current_default_alias != _nodejs_resolved_default
+  changed_when: true
+
+- name: Maintain stable current symlink pointing to default Node.js runtime
+  ansible.builtin.file:
+    src: "{{ nodejs_nvm_dir }}/versions/node/{{ _nodejs_resolved_default }}"
+    dest: "{{ nodejs_nvm_dir }}/current"
+    state: link
+    owner: "{{ nodejs_nvm_owner }}"
+    group: "{{ nodejs_nvm_group }}"
+    force: true
+
+- name: Check local installation status for absent Node.js versions
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export NVM_DIR="{{ nodejs_nvm_dir }}"
+    # shellcheck disable=SC1091
+    . "$NVM_DIR/nvm.sh" --no-use
+    absent_ver="$(nvm version "{{ nodejs_absent_ver }}" 2>/dev/null)" || absent_ver='N/A'
+    echo "$absent_ver"
+  args:
+    executable: /bin/bash
+  environment: "{{ _nodejs_nvm_env }}"
+  loop: "{{ nodejs_absent_versions }}"
+  loop_control:
+    loop_var: nodejs_absent_ver
+  register: _nodejs_absent_checks
+  changed_when: false
+  when: (nodejs_absent_versions | length) > 0
+
+- name: Verify no absent version resolves to the active default Node.js version
+  ansible.builtin.assert:
+    that:
+      - (_nodejs_absent_check.stdout | trim) != _nodejs_resolved_default
+    fail_msg: >-
+      nodejs_absent_versions entry '{{ _nodejs_absent_check.nodejs_absent_ver }}' resolves to
+      the active default version '{{ _nodejs_resolved_default }}' and cannot be uninstalled.
+  loop: "{{ _nodejs_absent_checks.results | default([]) }}"
+  loop_control:
+    loop_var: _nodejs_absent_check
+  when: (nodejs_absent_versions | length) > 0
+
+- name: Uninstall retired non-default Node.js versions via NVM
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask "{{ _nodejs_umask }}"
+    export NVM_DIR="{{ nodejs_nvm_dir }}"
+    # shellcheck disable=SC1091
+    . "$NVM_DIR/nvm.sh" --no-use
+    nvm uninstall "{{ _nodejs_absent_check.stdout | trim }}"
+  args:
+    executable: /bin/bash
+  environment: "{{ _nodejs_nvm_env }}"
+  loop: "{{ _nodejs_absent_checks.results | default([]) }}"
+  loop_control:
+    loop_var: _nodejs_absent_check
+  when:
+    - (nodejs_absent_versions | length) > 0
+    - (_nodejs_absent_check.stdout | trim) not in ['', 'N/A', 'none']
+  changed_when: true

@@ -1,0 +1,14 @@
+# Managed by Ansible role hifra01.utils.nodejs
+# System-wide NVM initialization for all users.
+
+export NVM_DIR="{{ nodejs_nvm_dir }}"
+{% if (nodejs_nvm_node_mirror | default('')) | length > 0 %}
+export NVM_NODEJS_ORG_MIRROR="{{ nodejs_nvm_node_mirror }}"
+{% endif %}
+
+# shellcheck disable=SC1091
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+if [ -n "${BASH_VERSION:-}" ]; then
+  # shellcheck disable=SC1091
+  [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
+fi
