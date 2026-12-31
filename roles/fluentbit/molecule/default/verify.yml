@@ -35,6 +35,18 @@
       register: _fluentbit_health
       failed_when: _fluentbit_health.status != 200
 
+    - name: Verify parsers.conf contains both nginx_access and nginx_access_json
+      ansible.builtin.slurp:
+        src: /etc/fluent-bit/parsers.conf
+      register: _fluentbit_parsers_b64
+
+    - name: Assert nginx_access and nginx_access_json parsers are registered
+      ansible.builtin.assert:
+        that:
+          - "'Name        nginx_access' in (_fluentbit_parsers_b64.content | b64decode)"
+          - "'Name        nginx_access_json' in (_fluentbit_parsers_b64.content | b64decode)"
+          - "'Format      json' in (_fluentbit_parsers_b64.content | b64decode)"
+
     - name: Inject test Laravel multiline log entry
       ansible.builtin.copy:
         dest: /var/www/demo/storage/logs/laravel.log
@@ -45,10 +57,29 @@
           #1 /var/www/demo/vendor/laravel/framework/src/Illuminate/Routing/Controller.php(54): App\Http\Controllers\TestController->index()
           [stacktrace]
 
-    - name: Inject test Nginx access log entry
+    - name: Inject valid 36-field Nginx json_analytics access log entry
       ansible.builtin.lineinfile:
-        path: /var/log/nginx/access.log
-        line: '192.168.1.100 - user1 [14/Nov/2026:21:00:00 +0000] "GET /api/v1/test HTTP/1.1" 200 1234 "https://example.com" "Mozilla/5.0" "203.0.113.195"'
+        path: /var/log/nginx/json_access.log
+        line: >-
+          {"msec": "1763154000.123", "connection": "42", "connection_requests": "1", "pid": "1234",
+          "request_id": "abc123def456", "request_length": "180", "remote_addr": "192.168.1.100",
+          "remote_user": "user1", "remote_port": "54321", "time_local": "14/Nov/2026:21:00:00 +0000",
+          "time_iso8601": "2026-11-14T21:00:00+00:00", "request": "GET /api/v1/test?foo=bar HTTP/1.1",
+          "request_uri": "/api/v1/test?foo=bar", "args": "foo=bar", "status": "200",
+          "body_bytes_sent": "1234", "bytes_sent": "1450", "http_referer": "https://example.com",
+          "http_user_agent": "Mozilla/5.0", "http_x_forwarded_for": "203.0.113.195",
+          "http_host": "api.example.local", "server_name": "api.example.local", "request_time": "0.012",
+          "upstream": "", "upstream_connect_time": "", "upstream_header_time": "",
+          "upstream_response_time": "", "upstream_response_length": "", "upstream_cache_status": "",
+          "ssl_protocol": "", "ssl_cipher": "", "scheme": "http", "request_method": "GET",
+          "server_protocol": "HTTP/1.1", "pipe": ".", "gzip_ratio": ""}
+        create: true
+        mode: '0644'
+
+    - name: Inject malformed non-JSON line into Nginx JSON access log
+      ansible.builtin.lineinfile:
+        path: /var/log/nginx/json_access.log
+        line: "MALFORMED_NON_JSON_ACCESS_LINE"
         create: true
         mode: '0644'
 
@@ -95,15 +126,28 @@
           - "'[stacktrace]' in parsed_log_content"
         fail_msg: "Laravel multiline log was not properly parsed and consolidated into a single record."
 
-    - name: Assert Nginx access log was parsed into structured fields
+    - name: Assert Nginx JSON access log was parsed into top-level structured fields
       ansible.builtin.assert:
         that:
           - "'\"log_source\":\"nginx_access\"' in parsed_log_content"
-          - "'\"code\":\"200\"' in parsed_log_content"
-          - "'\"method\":\"GET\"' in parsed_log_content"
-          - "'\"path\":\"/api/v1/test\"' in parsed_log_content"
-          - "'\"remote\":\"192.168.1.100\"' in parsed_log_content"
-        fail_msg: "Nginx access log was not properly parsed into structured fields."
+          - "'\"level\":\"INFO\"' in parsed_log_content"
+          - "'\"status\":\"200\"' in parsed_log_content"
+          - "'\"request_method\":\"GET\"' in parsed_log_content"
+          - "'\"request_uri\":\"/api/v1/test?foo=bar\"' in parsed_log_content"
+          - "'\"remote_addr\":\"192.168.1.100\"' in parsed_log_content"
+          - "'\"request_id\":\"abc123def456\"' in parsed_log_content"
+          - "'\"http_host\":\"api.example.local\"' in parsed_log_content"
+          - "'\"time_iso8601\":\"2026-11-14T21:00:00+00:00\"' in parsed_log_content"
+          - "'\"message\":\"GET /api/v1/test?foo=bar HTTP/1.1\"' in parsed_log_content"
+          - "'\"hostname\":' in parsed_log_content"
+          - "'\"log\":\"{\\\"msec\\\"' not in parsed_log_content"
+        fail_msg: "Nginx JSON access log was not properly parsed into structured fields."
+
+    - name: Assert malformed non-JSON Nginx access line was preserved in message
+      ansible.builtin.assert:
+        that:
+          - "'\"message\":\"MALFORMED_NON_JSON_ACCESS_LINE\"' in parsed_log_content"
+        fail_msg: "Malformed non-JSON Nginx access log line was not preserved in message."
 
     - name: Assert Nginx error log was parsed into structured fields
       ansible.builtin.assert:

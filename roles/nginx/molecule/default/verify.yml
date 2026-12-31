@@ -142,6 +142,110 @@
         that:
           - "'Active connections:' in _res_8085.content"
 
+    - name: Read main nginx.conf content
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: _nginx_conf_b64
+
+    - name: Assert both main and json_analytics formats are defined in nginx.conf
+      ansible.builtin.assert:
+        that:
+          - "'log_format main' in (_nginx_conf_b64.content | b64decode)"
+          - "'log_format json_analytics escape=json' in (_nginx_conf_b64.content | b64decode)"
+          - "'access_log /var/log/nginx/json_access.log json_analytics;' in (_nginx_conf_b64.content | b64decode)"
+
+    - name: Send HTTP request with special characters requiring JSON escaping
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/index.html?q=a%22b%5Cc&k=1'
+        headers:
+          Referer: 'https://example.local/ref?x="quoted"'
+          User-Agent: 'MoleculeTest/1.0 "escaped" \\agent'
+        status_code: 200
+
+    - name: Read Nginx JSON access log file
+      ansible.builtin.slurp:
+        src: /var/log/nginx/json_access.log
+      register: _nginx_json_log_b64
+
+    - name: Parse emitted JSON access log entries
+      ansible.builtin.set_fact:
+        _nginx_json_entries: >-
+          {{ (_nginx_json_log_b64.content | b64decode).splitlines()
+             | reject('equalto', '')
+             | map('from_json')
+             | list }}
+
+    - name: Assert JSON access log contains all 36 Grafana json_analytics fields
+      vars:
+        _expected_fields:
+          - msec
+          - connection
+          - connection_requests
+          - pid
+          - request_id
+          - request_length
+          - remote_addr
+          - remote_user
+          - remote_port
+          - time_local
+          - time_iso8601
+          - request
+          - request_uri
+          - args
+          - status
+          - body_bytes_sent
+          - bytes_sent
+          - http_referer
+          - http_user_agent
+          - http_x_forwarded_for
+          - http_host
+          - server_name
+          - request_time
+          - upstream
+          - upstream_connect_time
+          - upstream_header_time
+          - upstream_response_time
+          - upstream_response_length
+          - upstream_cache_status
+          - ssl_protocol
+          - ssl_cipher
+          - scheme
+          - request_method
+          - server_protocol
+          - pipe
+          - gzip_ratio
+      ansible.builtin.assert:
+        that:
+          - _nginx_json_entries | length > 0
+          - _expected_fields | difference(_nginx_json_entries[0].keys() | list) | length == 0
+          - _nginx_json_entries | selectattr('http_user_agent', 'search', 'escaped') | list | length > 0
+        fail_msg: "Emitted json_analytics log entries are missing expected fields or escaped special-character request."
+
+    - name: Read /etc/logrotate.d/nginx content
+      ansible.builtin.slurp:
+        src: /etc/logrotate.d/nginx
+      register: _nginx_logrotate_b64
+
+    - name: Assert Nginx logrotate policy directives and OS ownership
+      vars:
+        _lr_content: "{{ _nginx_logrotate_b64.content | b64decode }}"
+        _lr_owner: "{{ 'www-data adm' if ansible_facts['os_family'] == 'Debian' else 'nginx root' }}"
+      ansible.builtin.assert:
+        that:
+          - "'/var/log/nginx/*.log {' in _lr_content"
+          - "'daily' in _lr_content"
+          - "'rotate 7' in _lr_content"
+          - "'compress' in _lr_content"
+          - "'delaycompress' in _lr_content"
+          - "'create 0640 ' ~ _lr_owner in _lr_content"
+          - "'[ -s /run/nginx.pid ] && kill -USR1' in _lr_content"
+
+    - name: Run logrotate dry-run verification for /etc/logrotate.d/nginx
+      ansible.builtin.command: logrotate -d /etc/logrotate.d/nginx
+      register: _logrotate_dry_run
+      changed_when: false
+      failed_when: _logrotate_dry_run.rc != 0
+
     - name: Test standalone trusted_proxies mode (Cloudflare disabled)
       ansible.builtin.include_role:
         name: "hifra01.utils.nginx"

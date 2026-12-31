@@ -15,8 +15,8 @@ Supported Platforms
 -------------------
 
 This role is compatible with:
-* **Debian / Ubuntu**: Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Debian 12 (Bookworm)
-* **RedHat / Rocky Linux**: Rocky Linux 8, Rocky Linux 9, AlmaLinux 8/9, RHEL 8/9
+* **Debian / Ubuntu**: Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12 (Bookworm), Debian 13 (Trixie)
+* **RedHat / Rocky Linux**: Rocky Linux 8, Rocky Linux 9, Rocky Linux 10, AlmaLinux 8/9/10, RHEL 8/9/10
 
 Requirements
 ------------
@@ -57,6 +57,7 @@ Role Variables
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `fluentbit_nginx_enabled` | Boolean | `true` | Enable Nginx access and error log collection and parsing. |
+| `fluentbit_nginx_access_log_format` | String | `"combined"` | Nginx access log format parser mode: `"combined"` (regex) or `"json"` (`nginx_access_json` for Grafana `json_analytics`). |
 | `fluentbit_nginx_access_log_paths` | List | `["/var/log/nginx/*access*.log"]` | Log file path patterns for Nginx access logs. |
 | `fluentbit_nginx_error_log_paths` | List | `["/var/log/nginx/*error*.log"]` | Log file path patterns for Nginx error logs. |
 | `fluentbit_nginx_access_tag` | String | `"nginx.access"` | Tag applied to Nginx access log records. |
@@ -162,6 +163,21 @@ Example Playbooks
         fluentbit_loki_host: "loki.internal.example.com"
         fluentbit_loki_port: 3100
         fluentbit_loki_tenant_id: "production"
+```
+
+### Example 4: Parse Nginx JSON Access Logs (`json_analytics`)
+
+```yaml
+- hosts: webservers
+  become: true
+  roles:
+    - role: hifra01.utils.fluentbit
+      vars:
+        fluentbit_nginx_enabled: true
+        fluentbit_nginx_access_log_format: "json"
+        fluentbit_loki_enabled: true
+        fluentbit_loki_host: "loki.internal.example.com"
+        fluentbit_loki_port: 3100
 ```
 
 License
