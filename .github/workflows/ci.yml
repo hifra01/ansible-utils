@@ -48,6 +48,7 @@ jobs:
       datetime: ${{ steps.filter.outputs.datetime }}
       disk_mount: ${{ steps.filter.outputs.disk_mount }}
       docker: ${{ steps.filter.outputs.docker }}
+      fail2ban: ${{ steps.filter.outputs.fail2ban }}
       fluentbit: ${{ steps.filter.outputs.fluentbit }}
       frankenphp: ${{ steps.filter.outputs.frankenphp }}
       linux_tune: ${{ steps.filter.outputs.linux_tune }}
@@ -79,6 +80,8 @@ jobs:
               - 'roles/disk_mount/**'
             docker:
               - 'roles/docker/**'
+            fail2ban:
+              - 'roles/fail2ban/**'
             fluentbit:
               - 'roles/fluentbit/**'
             frankenphp:
@@ -118,6 +121,7 @@ jobs:
           - datetime
           - disk_mount
           - docker
+          - fail2ban
           - fluentbit
           - frankenphp
           - linux_tune
@@ -179,6 +183,7 @@ jobs:
             datetime)    changed="${{ needs.detect-changes.outputs.datetime }}" ;;
             disk_mount)  changed="${{ needs.detect-changes.outputs.disk_mount }}" ;;
             docker)      changed="${{ needs.detect-changes.outputs.docker }}" ;;
+            fail2ban)    changed="${{ needs.detect-changes.outputs.fail2ban }}" ;;
             fluentbit)   changed="${{ needs.detect-changes.outputs.fluentbit }}" ;;
             frankenphp)  changed="${{ needs.detect-changes.outputs.frankenphp }}" ;;
             linux_tune)  changed="${{ needs.detect-changes.outputs.linux_tune }}" ;;

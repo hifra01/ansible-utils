@@ -1,0 +1,36 @@
+{{ ansible_managed | comment }}
+[DEFAULT]
+bantime = {{ fail2ban_bantime }}
+findtime = {{ fail2ban_findtime }}
+maxretry = {{ fail2ban_maxretry }}
+ignoreip = {{ fail2ban_ignoreip | join(' ') }}
+backend = {{ fail2ban_backend }}
+{% if fail2ban_banaction | default('') | string | trim | length > 0 %}
+banaction = {{ fail2ban_banaction }}
+{% endif %}
+
+[sshd]
+enabled = {{ fail2ban_sshd_enabled | bool | lower }}
+port = {{ fail2ban_sshd_port }}
+{% if fail2ban_sshd_bantime | default('') | string | trim | length > 0 %}
+bantime = {{ fail2ban_sshd_bantime }}
+{% endif %}
+{% if fail2ban_sshd_findtime | default('') | string | trim | length > 0 %}
+findtime = {{ fail2ban_sshd_findtime }}
+{% endif %}
+{% if fail2ban_sshd_maxretry is not none and fail2ban_sshd_maxretry | string | trim | length > 0 %}
+maxretry = {{ fail2ban_sshd_maxretry }}
+{% endif %}
+{% for jail_name, jail_options in fail2ban_jails | dictsort %}
+
+[{{ jail_name }}]
+{% for opt_key, opt_val in jail_options | dictsort %}
+{% if opt_val is boolean %}
+{{ opt_key }} = {{ opt_val | lower }}
+{% elif opt_val is sequence and opt_val is not string %}
+{{ opt_key }} = {{ opt_val | join(' ') }}
+{% else %}
+{{ opt_key }} = {{ opt_val }}
+{% endif %}
+{% endfor %}
+{% endfor %}

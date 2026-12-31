@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT-0
+---
+galaxy_info:
+  author: Hilman F. Rakhmad
+  description: Ansible role to install and configure Fail2ban with default SSH brute-force protection.
+  company: hifra.dev
+  license: MIT
+  min_ansible_version: "2.21.0"
+
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+        - resolute
+    - name: EL
+      versions:
+        - "8"
+        - "9"
+        - "10"
+
+  galaxy_tags:
+    - fail2ban
+    - security
+    - ssh
+    - firewall
+    - linux
+
+dependencies: []

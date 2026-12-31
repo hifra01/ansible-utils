@@ -73,6 +73,7 @@ and respect `.specify/memory/constitution.md` as the governing project principle
 | `datetime` | Install `tzdata`, set timezone (`datetime_tz`) | Debian, RedHat, Alpine, Archlinux |
 | `disk_mount` | Partition, format, and persistently mount block devices via `/etc/fstab` | Debian, RedHat |
 | `docker` | Docker CE/EE repo, install, `daemon.json`, docker group users, Compose stacks (`/srv/<name>`) | Debian, RedHat |
+| `fail2ban` | Fail2ban intrusion prevention (default `sshd` jail, configurable ban time, max retries, port, custom jails) | Debian, RedHat |
 | `fluentbit` | Fluent Bit log processor (Laravel multiline, Nginx access/error, systemd, Graylog/Loki) | Debian, RedHat |
 | `frankenphp` | FrankenPHP application server (Caddy + PHP-ZTS, extensions, Caddyfile, Laravel Octane) | Debian, RedHat |
 | `linux_tune` | Kernel sysctl tuning (`fs`, `vm`, TCP/IP, buffers, `nf_conntrack`) and PAM limits (`nproc`, `nofile`) | Debian, RedHat |

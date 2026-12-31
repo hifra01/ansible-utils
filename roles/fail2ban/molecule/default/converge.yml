@@ -1,0 +1,22 @@
+---
+- name: Converge
+  hosts: all
+  become: true
+  tasks:
+    - name: Include fail2ban role with custom SSH policy
+      ansible.builtin.include_role:
+        name: hifra01.utils.fail2ban
+      vars:
+        fail2ban_bantime: "1h"
+        fail2ban_findtime: "15m"
+        fail2ban_maxretry: 3
+        fail2ban_sshd_port: "2222"
+        fail2ban_ignoreip:
+          - "127.0.0.1/8"
+          - "::1"
+          - "10.0.0.0/8"
+        fail2ban_jails:
+          custom-test:
+            enabled: false
+            port: "8080"
+            maxretry: 4

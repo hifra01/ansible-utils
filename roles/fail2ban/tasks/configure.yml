@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for fail2ban configuration
+
+- name: Render Fail2ban drop-in configuration
+  ansible.builtin.template:
+    src: 99-fail2ban.local.j2
+    dest: "{{ fail2ban_config_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: "validate and reload fail2ban"

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT-0
+---
+# handlers file for fail2ban
+
+- name: Validate Fail2ban configuration
+  ansible.builtin.command: fail2ban-client -t
+  changed_when: false
+  listen: "validate and reload fail2ban"
+
+- name: Reload Fail2ban service
+  ansible.builtin.service:
+    name: "{{ fail2ban_service_name }}"
+    state: reloaded
+  when: fail2ban_service_state == 'started'
+  listen: "validate and reload fail2ban"
