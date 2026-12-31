@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for nodejs shared NVM installation
+
+- name: Ensure shared NVM directory exists
+  ansible.builtin.file:
+    path: "{{ nodejs_nvm_dir }}"
+    state: directory
+    owner: "{{ nodejs_nvm_owner }}"
+    group: "{{ nodejs_nvm_group }}"
+    mode: "{{ '2775' if (nodejs_nvm_group_writable | bool) else '0755' }}"
+
+- name: Check whether NVM git repository is already initialized
+  ansible.builtin.stat:
+    path: "{{ nodejs_nvm_dir }}/.git"
+  register: _nodejs_nvm_git_dir
+
+- name: Read currently checked-out NVM git tag or commit
+  ansible.builtin.command:
+    cmd: "git -C {{ nodejs_nvm_dir }} describe --tags --exact-match"
+  register: _nodejs_nvm_current_tag
+  changed_when: false
+  failed_when: false
+  when: _nodejs_nvm_git_dir.stat.exists
+
+- name: Read currently checked-out NVM git commit SHA
+  ansible.builtin.command:
+    cmd: "git -C {{ nodejs_nvm_dir }} rev-parse HEAD"
+  register: _nodejs_nvm_current_sha
+  changed_when: false
+  failed_when: false
+  when: _nodejs_nvm_git_dir.stat.exists
+
+- name: Install or upgrade NVM in shared directory
+  ansible.builtin.git:
+    repo: "{{ nodejs_nvm_repo_url }}"
+    dest: "{{ nodejs_nvm_dir }}"
+    version: "{{ nodejs_nvm_version }}"
+    force: false
+    update: true
+  when: >-
+    (not _nodejs_nvm_git_dir.stat.exists)
+    or (
+      ((_nodejs_nvm_current_tag.stdout | default('') | trim) != (nodejs_nvm_version | trim))
+      and ((_nodejs_nvm_current_sha.stdout | default('') | trim) != (nodejs_nvm_version | trim))
+    )
+  register: _nodejs_nvm_git

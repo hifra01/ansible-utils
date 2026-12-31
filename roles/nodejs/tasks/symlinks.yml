@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for nodejs system-wide binary symlinks
+
+- name: Ensure target symlink directory exists
+  ansible.builtin.file:
+    path: "{{ nodejs_symlink_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Discover executables in default Node.js runtime bin directory
+  ansible.builtin.shell: |
+    set -euo pipefail
+    find "{{ nodejs_nvm_dir }}/current/bin/" -maxdepth 1 \( -type f -o -type l \) -executable -printf '%f\n' | sort
+  args:
+    executable: /bin/bash
+  register: _nodejs_runtime_bins
+  changed_when: false
+
+- name: Inspect existing entries in nodejs_symlink_dir for collisions
+  ansible.builtin.stat:
+    path: "{{ nodejs_symlink_dir }}/{{ nodejs_bin }}"
+    follow: false
+  loop: "{{ _nodejs_runtime_bins.stdout_lines }}"
+  loop_control:
+    loop_var: nodejs_bin
+  register: _nodejs_existing_bins
+
+- name: Fail when unmanaged file or foreign symlink collides in nodejs_symlink_dir
+  ansible.builtin.assert:
+    that:
+      - >-
+        (not _nodejs_bin_stat.stat.exists)
+        or (_nodejs_bin_stat.stat.islnk and (_nodejs_bin_stat.stat.lnk_source | default('')).startswith(nodejs_nvm_dir ~ '/'))
+        or (_nodejs_bin_stat.stat.islnk and (_nodejs_bin_stat.stat.lnk_target | default('')).startswith(nodejs_nvm_dir ~ '/'))
+        or (nodejs_force_symlinks | bool)
+    fail_msg: >-
+      Refusing to overwrite unmanaged entry '{{ nodejs_symlink_dir }}/{{ _nodejs_bin_stat.nodejs_bin }}'.
+      Set nodejs_force_symlinks: true to replace it.
+  loop: "{{ _nodejs_existing_bins.results }}"
+  loop_control:
+    loop_var: _nodejs_bin_stat
+
+- name: Create or update managed symlinks for default Node.js executables
+  ansible.builtin.file:
+    src: "{{ nodejs_nvm_dir }}/current/bin/{{ nodejs_bin }}"
+    dest: "{{ nodejs_symlink_dir }}/{{ nodejs_bin }}"
+    state: link
+    force: "{{ nodejs_force_symlinks | bool }}"
+  loop: "{{ _nodejs_runtime_bins.stdout_lines }}"
+  loop_control:
+    loop_var: nodejs_bin
+
+- name: Find stale managed symlinks in nodejs_symlink_dir
+  ansible.builtin.shell: |
+    set -euo pipefail
+    for entry in "{{ nodejs_symlink_dir }}"/*; do
+      [ -L "$entry" ] || continue
+      target="$(readlink "$entry" || true)"
+      case "$target" in
+        "{{ nodejs_nvm_dir }}"/*)
+          base="$(basename "$entry")"
+          if [ ! -e "{{ nodejs_nvm_dir }}/current/bin/$base" ]; then
+            echo "$entry"
+          fi
+          ;;
+      esac
+    done
+  args:
+    executable: /bin/bash
+  register: _nodejs_stale_symlinks
+  changed_when: false
+
+- name: Remove stale managed symlinks from nodejs_symlink_dir
+  ansible.builtin.file:
+    path: "{{ _nodejs_stale_link }}"
+    state: absent
+  loop: "{{ _nodejs_stale_symlinks.stdout_lines }}"
+  loop_control:
+    loop_var: _nodejs_stale_link
+  when: (_nodejs_stale_symlinks.stdout_lines | length) > 0

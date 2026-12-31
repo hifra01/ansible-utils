@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for nodejs shared directory permissions
+
+- name: Reconcile ownership on shared NVM directory tree
+  ansible.builtin.shell: |
+    set -euo pipefail
+    changed="$(find "{{ nodejs_nvm_dir }}" \( ! -user "{{ nodejs_nvm_owner }}" -o ! -group "{{ nodejs_nvm_group }}" \) -print -quit)"
+    if [ -n "$changed" ]; then
+      chown -hR "{{ nodejs_nvm_owner }}:{{ nodejs_nvm_group }}" "{{ nodejs_nvm_dir }}"
+      echo "CHANGED"
+    fi
+  args:
+    executable: /bin/bash
+  register: _nodejs_chown
+  changed_when: "'CHANGED' in _nodejs_chown.stdout"
+
+- name: Normalize shared NVM directory permissions (read-only for non-root users)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    changed=0
+    if [ -n "$(find "{{ nodejs_nvm_dir }}" -type d ! -perm 0755 -print -quit)" ]; then
+      find "{{ nodejs_nvm_dir }}" -type d -exec chmod 0755 {} +
+      changed=1
+    fi
+    if [ -n "$(find "{{ nodejs_nvm_dir }}" -type f \( ! -perm -0044 -o -perm /0022 \) -print -quit)" ]; then
+      find "{{ nodejs_nvm_dir }}" -type f -exec chmod a+r,go-w {} +
+      changed=1
+    fi
+    if [ "$changed" -eq 1 ]; then
+      echo "CHANGED"
+    fi
+  args:
+    executable: /bin/bash
+  register: _nodejs_chmod_ro
+  changed_when: "'CHANGED' in _nodejs_chmod_ro.stdout"
+  when: not (nodejs_nvm_group_writable | bool)
+
+- name: Normalize shared NVM directory permissions (group-writable with setgid)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    changed=0
+    if [ -n "$(find "{{ nodejs_nvm_dir }}" -type d ! -perm 2775 -print -quit)" ]; then
+      find "{{ nodejs_nvm_dir }}" -type d -exec chmod 2775 {} +
+      changed=1
+    fi
+    if [ -n "$(find "{{ nodejs_nvm_dir }}" -type f \( ! -perm -0064 -o -perm /0002 \) -print -quit)" ]; then
+      find "{{ nodejs_nvm_dir }}" -type f -exec chmod ug+rw,o+r,o-w {} +
+      changed=1
+    fi
+    if [ "$changed" -eq 1 ]; then
+      echo "CHANGED"
+    fi
+  args:
+    executable: /bin/bash
+  register: _nodejs_chmod_gw
+  changed_when: "'CHANGED' in _nodejs_chmod_gw.stdout"
+  when: nodejs_nvm_group_writable | bool

@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for nodejs global npm packages and Corepack management
+
+- name: Check current global npm registry when nodejs_npm_registry is set
+  ansible.builtin.command:
+    cmd: "{{ nodejs_nvm_dir }}/current/bin/npm config get registry --global"
+  environment:
+    PATH: "{{ nodejs_nvm_dir }}/current/bin:{{ ansible_facts['env'].PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  register: _nodejs_current_registry
+  changed_when: false
+  when: (nodejs_npm_registry | default('')) | length > 0
+
+- name: Configure global npm registry when changed
+  ansible.builtin.command:
+    cmd: "{{ nodejs_nvm_dir }}/current/bin/npm config set registry {{ nodejs_npm_registry | quote }} --global"
+  environment:
+    PATH: "{{ nodejs_nvm_dir }}/current/bin:{{ ansible_facts['env'].PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  when:
+    - (nodejs_npm_registry | default('')) | length > 0
+    - (_nodejs_current_registry.stdout | default('') | trim | regex_replace('/$', '')) != (nodejs_npm_registry | trim | regex_replace('/$', ''))
+  changed_when: true
+
+- name: Normalize nodejs_global_packages entries
+  ansible.builtin.set_fact:
+    _nodejs_normalized_packages: >-
+      {%- set items = [] -%}
+      {%- for entry in nodejs_global_packages -%}
+        {%- if entry is string -%}
+          {%- set _ = items.append({'name': entry | trim, 'version': '', 'state': 'present'}) -%}
+        {%- else -%}
+          {%- set _ = items.append({
+            'name': entry.name | trim,
+            'version': (entry.version | default('') | string | trim) if (entry.version is defined and entry.version is not none) else '',
+            'state': entry.state | default('present')
+          }) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ items }}
+
+- name: Query currently installed global npm packages
+  ansible.builtin.command:
+    cmd: "{{ nodejs_nvm_dir }}/current/bin/npm list --global --depth=0 --json"
+  environment:
+    PATH: "{{ nodejs_nvm_dir }}/current/bin:{{ ansible_facts['env'].PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  register: _nodejs_installed_pkgs_raw
+  changed_when: false
+  when: (_nodejs_normalized_packages | length) > 0
+
+- name: Parse installed global npm packages dictionary
+  ansible.builtin.set_fact:
+    _nodejs_installed_pkgs: >-
+      {{
+        ((_nodejs_installed_pkgs_raw.stdout | from_json).dependencies | default({}))
+        if ((_nodejs_normalized_packages | length) > 0)
+        else {}
+      }}
+
+- name: Install or update desired global npm packages
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask "{{ _nodejs_umask }}"
+    pkg_spec="{{ nodejs_pkg.name }}{% if nodejs_pkg.version | length > 0 %}@{{ nodejs_pkg.version }}{% endif %}"
+    "{{ nodejs_nvm_dir }}/current/bin/npm" install --global --no-audit --no-fund "$pkg_spec"
+  args:
+    executable: /bin/bash
+  environment:
+    PATH: "{{ nodejs_nvm_dir }}/current/bin:{{ ansible_facts['env'].PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  loop: "{{ _nodejs_normalized_packages }}"
+  loop_control:
+    loop_var: nodejs_pkg
+  when:
+    - nodejs_pkg.state == 'present'
+    - >-
+      (nodejs_pkg.name not in _nodejs_installed_pkgs)
+      or (
+        nodejs_pkg.version | length > 0
+        and (_nodejs_installed_pkgs[nodejs_pkg.name].version | default('')) != nodejs_pkg.version
+      )
+  changed_when: true
+
+- name: Uninstall absent global npm packages
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask "{{ _nodejs_umask }}"
+    "{{ nodejs_nvm_dir }}/current/bin/npm" uninstall --global "{{ nodejs_pkg.name }}"
+  args:
+    executable: /bin/bash
+  environment:
+    PATH: "{{ nodejs_nvm_dir }}/current/bin:{{ ansible_facts['env'].PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  loop: "{{ _nodejs_normalized_packages }}"
+  loop_control:
+    loop_var: nodejs_pkg
+  when:
+    - nodejs_pkg.state == 'absent'
+    - nodejs_pkg.name in _nodejs_installed_pkgs
+  changed_when: true
+
+- name: Check whether Corepack binary exists in default Node.js runtime
+  ansible.builtin.stat:
+    path: "{{ nodejs_nvm_dir }}/current/bin/corepack"
+  register: _nodejs_corepack_stat
+  when: nodejs_enable_corepack | bool
+
+- name: Install Corepack via npm when not bundled with default Node.js version
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask "{{ _nodejs_umask }}"
+    "{{ nodejs_nvm_dir }}/current/bin/npm" install --global --no-audit --no-fund corepack
+  args:
+    executable: /bin/bash
+  environment:
+    PATH: "{{ nodejs_nvm_dir }}/current/bin:{{ ansible_facts['env'].PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  when:
+    - nodejs_enable_corepack | bool
+    - not _nodejs_corepack_stat.stat.exists
+  changed_when: true
+
+- name: Check whether Corepack yarn and pnpm shims exist
+  ansible.builtin.stat:
+    path: "{{ nodejs_nvm_dir }}/current/bin/{{ nodejs_shim }}"
+  loop:
+    - yarn
+    - pnpm
+  loop_control:
+    loop_var: nodejs_shim
+  register: _nodejs_corepack_shims
+  when: nodejs_enable_corepack | bool
+
+- name: Enable Corepack shims in default Node.js runtime
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask "{{ _nodejs_umask }}"
+    "{{ nodejs_nvm_dir }}/current/bin/corepack" enable --install-directory "{{ nodejs_nvm_dir }}/current/bin"
+  args:
+    executable: /bin/bash
+  environment:
+    PATH: "{{ nodejs_nvm_dir }}/current/bin:{{ ansible_facts['env'].PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
+  when:
+    - nodejs_enable_corepack | bool
+    - (_nodejs_corepack_shims.results | map(attribute='stat.exists') | list) is contains(false)
+  changed_when: true

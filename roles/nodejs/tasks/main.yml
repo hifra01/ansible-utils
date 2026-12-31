@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for nodejs
+
+- name: Validate supported platform
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] in ['Debian', 'RedHat']
+    fail_msg: "This role only supports Debian and RedHat family systems."
+
+- name: Load OS-specific variables
+  ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+
+- name: Validate role input variables
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Install OS prerequisites
+  ansible.builtin.include_tasks: prerequisites.yml
+
+- name: Install or upgrade shared NVM
+  ansible.builtin.include_tasks: nvm.yml
+
+- name: Manage Node.js versions and default runtime
+  ansible.builtin.include_tasks: versions.yml
+
+- name: Manage global npm packages and Corepack
+  ansible.builtin.include_tasks: packages.yml
+
+- name: Normalize shared NVM directory permissions
+  ansible.builtin.include_tasks: permissions.yml
+
+- name: Manage system-wide binary symlinks
+  ansible.builtin.include_tasks: symlinks.yml
+  when: nodejs_manage_symlinks | bool
+
+- name: Configure system-wide shell initialization
+  ansible.builtin.include_tasks: profile.yml
+  when: (nodejs_configure_profile | bool) or (nodejs_configure_interactive_shells | bool)

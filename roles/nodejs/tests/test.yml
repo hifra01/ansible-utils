@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT-0
+---
+- name: Test hifra01.utils.nodejs role
+  hosts: localhost
+  remote_user: root
+  roles:
+    - role: hifra01.utils.nodejs

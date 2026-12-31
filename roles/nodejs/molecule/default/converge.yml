@@ -1,0 +1,17 @@
+---
+- name: Converge
+  hosts: all
+  become: true
+  tasks:
+    - name: Include hifra01.utils.nodejs role
+      ansible.builtin.include_role:
+        name: hifra01.utils.nodejs
+      vars:
+        nodejs_versions:
+          - "22"
+          - "24"
+        nodejs_default_version: "24"
+        nodejs_global_packages:
+          - name: semver
+            state: present
+        nodejs_enable_corepack: true

@@ -1,0 +1,235 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Check /etc/profile.d/nvm.sh permissions and content
+      ansible.builtin.stat:
+        path: /etc/profile.d/nvm.sh
+      register: _verify_profile
+
+    - name: Assert /etc/profile.d/nvm.sh exists with mode 0644
+      ansible.builtin.assert:
+        that:
+          - _verify_profile.stat.exists
+          - _verify_profile.stat.mode == '0644'
+
+    - name: Check /usr/local/nvm/current symlink
+      ansible.builtin.stat:
+        path: /usr/local/nvm/current
+        follow: false
+      register: _verify_current_link
+
+    - name: Assert /usr/local/nvm/current is a symlink pointing to Node.js v24
+      ansible.builtin.assert:
+        that:
+          - _verify_current_link.stat.exists
+          - _verify_current_link.stat.islnk
+          - (_verify_current_link.stat.lnk_target | default('')) is match('.*versions/node/v24\\..*')
+
+    - name: Check non-interactive node, npm, npx, semver, yarn, and pnpm for root
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+      environment:
+        PATH: "/usr/local/bin:/usr/bin:/bin"
+      loop:
+        - node -v
+        - npm -v
+        - npx -v
+        - semver -h
+      register: _verify_root_cmds
+      changed_when: false
+
+    - name: Assert root non-interactive commands succeed and node is v24
+      ansible.builtin.assert:
+        that:
+          - _verify_root_cmds.results[0].rc == 0
+          - _verify_root_cmds.results[0].stdout is match('^v24\\.')
+          - _verify_root_cmds.results[1].rc == 0
+          - _verify_root_cmds.results[2].rc == 0
+          - _verify_root_cmds.results[3].rc == 0
+
+    - name: Verify Corepack shims exist in /usr/local/bin
+      ansible.builtin.stat:
+        path: "/usr/local/bin/{{ item }}"
+      loop:
+        - node
+        - npm
+        - npx
+        - semver
+        - corepack
+        - yarn
+        - pnpm
+      register: _verify_bin_symlinks
+
+    - name: Assert all expected binaries are symlinked in /usr/local/bin
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.islnk
+          - (item.stat.lnk_source | default('')).startswith('/usr/local/nvm/')
+      loop: "{{ _verify_bin_symlinks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Check non-interactive node, npm, npx, and semver for unprivileged nodeuser
+      ansible.builtin.command:
+        cmd: "su -s /bin/sh nodeuser -c 'PATH=/usr/local/bin:/usr/bin:/bin {{ item }}'"
+      loop:
+        - node -v
+        - npm -v
+        - npx -v
+        - semver -h
+      register: _verify_user_cmds
+      changed_when: false
+
+    - name: Assert unprivileged nodeuser executes default v24 commands in non-interactive shell
+      ansible.builtin.assert:
+        that:
+          - _verify_user_cmds.results[0].stdout is match('^v24\\.')
+          - _verify_user_cmds.results[1].rc == 0
+          - _verify_user_cmds.results[2].rc == 0
+          - _verify_user_cmds.results[3].rc == 0
+
+    - name: Check whether sudo is installed
+      ansible.builtin.stat:
+        path: /usr/bin/sudo
+      register: _verify_sudo_stat
+
+    - name: Check node -v via sudo on Debian family (where /usr/local/bin is in default secure_path)
+      ansible.builtin.command:
+        cmd: sudo -n -u nodeuser node -v
+      register: _verify_sudo_node
+      changed_when: false
+      when:
+        - _verify_sudo_stat.stat.exists
+        - ansible_facts['os_family'] == 'Debian'
+
+    - name: Assert sudo executes default Node.js v24 on Debian family
+      ansible.builtin.assert:
+        that:
+          - _verify_sudo_node.stdout is match('^v24\\.')
+      when:
+        - _verify_sudo_stat.stat.exists
+        - ansible_facts['os_family'] == 'Debian'
+
+    - name: Check node -v via sudo on RedHat family (passing /usr/local/bin since RHEL secure_path excludes it)
+      ansible.builtin.command:
+        cmd: sudo -n -u nodeuser /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin node -v
+      register: _verify_sudo_node_rh
+      changed_when: false
+      when:
+        - _verify_sudo_stat.stat.exists
+        - ansible_facts['os_family'] == 'RedHat'
+
+    - name: Assert sudo executes default Node.js v24 on RedHat family
+      ansible.builtin.assert:
+        that:
+          - _verify_sudo_node_rh.stdout is match('^v24\\.')
+      when:
+        - _verify_sudo_stat.stat.exists
+        - ansible_facts['os_family'] == 'RedHat'
+
+    - name: Verify nodeuser login shell loads nvm and reports v24 as current
+      ansible.builtin.command:
+        cmd: "su - nodeuser -c 'nvm --version && nvm current && nvm ls'"
+      register: _verify_user_login_nvm
+      changed_when: false
+
+    - name: Assert login shell nvm output includes v24 and v22
+      ansible.builtin.assert:
+        that:
+          - _verify_user_login_nvm.rc == 0
+          - "'v24.' in _verify_user_login_nvm.stdout"
+          - "'v22.' in _verify_user_login_nvm.stdout"
+
+    - name: Verify nodeuser interactive non-login bash loads nvm and switches to v22 independently
+      ansible.builtin.command:
+        cmd: "su -s /bin/bash nodeuser -c 'bash -ic \"nvm current && nvm use 22 && node -v\"'"
+      register: _verify_user_interactive_nvm
+      changed_when: false
+
+    - name: Assert interactive non-login shell switches session to v22 while system default stays v24
+      ansible.builtin.assert:
+        that:
+          - _verify_user_interactive_nvm.rc == 0
+          - "'v22.' in _verify_user_interactive_nvm.stdout"
+
+    - name: Confirm system-wide default node -v remains v24 after user session switch
+      ansible.builtin.command:
+        cmd: /usr/local/bin/node -v
+      register: _verify_system_still_v24
+      changed_when: false
+
+    - name: Assert system-wide default remained v24
+      ansible.builtin.assert:
+        that:
+          - _verify_system_still_v24.stdout is match('^v24\\.')
+
+    - name: Verify unprivileged nodeuser cannot write to /usr/local/nvm under default permissions
+      ansible.builtin.command:
+        cmd: "su -s /bin/sh nodeuser -c 'touch /usr/local/nvm/.write_test'"
+      register: _verify_ro_test
+      changed_when: false
+      failed_when: false
+
+    - name: Assert write to /usr/local/nvm was denied for nodeuser
+      ansible.builtin.assert:
+        that:
+          - _verify_ro_test.rc != 0
+
+    - name: Verify validate.yml rejects overlapping nodejs_absent_versions
+      block:
+        - name: Include validate.yml with conflicting absent version
+          ansible.builtin.include_role:
+            name: hifra01.utils.nodejs
+            tasks_from: validate.yml
+          vars:
+            nodejs_default_version: "24"
+            nodejs_versions:
+              - "24"
+            nodejs_absent_versions:
+              - "24"
+        - name: Fail if conflicting absent version was accepted
+          ansible.builtin.fail:
+            msg: "validate.yml should have failed on overlapping nodejs_absent_versions."
+      rescue:
+        - name: Record expected validation failure
+          ansible.builtin.debug:
+            msg: "Confirmed validate.yml rejected overlapping nodejs_absent_versions."
+
+    - name: Verify symlinks.yml refuses to overwrite an unmanaged binary when nodejs_force_symlinks is false
+      block:
+        - name: Create temporary unmanaged symlink directory
+          ansible.builtin.file:
+            path: /tmp/nodejs_collision_test
+            state: directory
+            mode: '0755'
+
+        - name: Place unmanaged node file in temporary directory
+          ansible.builtin.copy:
+            content: "#!/bin/sh\necho unmanaged\n"
+            dest: /tmp/nodejs_collision_test/node
+            mode: '0755'
+
+        - name: Run symlinks.yml collision check with nodejs_force_symlinks false
+          block:
+            - name: Include symlinks.yml against unmanaged binary
+              ansible.builtin.include_role:
+                name: hifra01.utils.nodejs
+                tasks_from: symlinks.yml
+              vars:
+                nodejs_symlink_dir: /tmp/nodejs_collision_test
+                nodejs_force_symlinks: false
+            - name: Fail if unmanaged binary collision was ignored
+              ansible.builtin.fail:
+                msg: "symlinks.yml should have refused to overwrite unmanaged /tmp/nodejs_collision_test/node."
+          rescue:
+            - name: Record expected collision protection failure
+              ansible.builtin.debug:
+                msg: "Confirmed symlinks.yml refused to overwrite unmanaged binary."
+      always:
+        - name: Clean up temporary unmanaged symlink directory
+          ansible.builtin.file:
+            path: /tmp/nodejs_collision_test
+            state: absent

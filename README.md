@@ -24,6 +24,7 @@ Each role has its own `README.md` documenting variables, defaults, and playbook 
 | [`nginx`](roles/nginx/README.md) | Nginx with hardened config, dynamic sites (static/proxy/PHP), and Cloudflare IP filtering | Debian, RedHat |
 | [`nginx_exporter`](roles/nginx_exporter/README.md) | Prometheus NGINX Exporter (`stub_status` / NGINX Plus, systemd service, web security) | Debian, RedHat |
 | [`node_exporter`](roles/node_exporter/README.md) | Prometheus Node Exporter (binary install, systemd service, textfile collector, web security) | Debian, RedHat |
+| [`nodejs`](roles/nodejs/README.md) | Shared NVM + multi-version Node.js with system-wide availability for all users | Debian, RedHat |
 | [`percona_mongodb`](roles/percona_mongodb/README.md) | Percona Server for MongoDB 8.0, replica set (single/multi-node), keyfile auth, and users | Debian, RedHat |
 | [`percona_mysql`](roles/percona_mysql/README.md) | Percona Server for MySQL (primary/replica, GTID replication, users, and databases) | Debian, RedHat |
 | [`percona_postgresql`](roles/percona_postgresql/README.md) | Percona Distribution for PostgreSQL (cgroup-aware auto-tuning, `pg_stat_monitor`, streaming replication) | Debian, RedHat |

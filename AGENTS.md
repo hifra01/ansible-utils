@@ -82,6 +82,7 @@ and respect `.specify/memory/constitution.md` as the governing project principle
 | `nginx` | Nginx + hardened config, dynamic sites (static/proxy/php), Cloudflare IP filter | Debian, RedHat |
 | `nginx_exporter` | Prometheus NGINX Exporter (binary, systemd service, stub_status/NGINX Plus, web security) | Debian, RedHat |
 | `node_exporter` | Prometheus Node Exporter (binary, systemd service, textfile collector, web security) | Debian, RedHat |
+| `nodejs` | Shared NVM + multi-version Node.js with system-wide availability for all users | Debian, RedHat |
 | `percona_mongodb` | Percona Server for MongoDB 8.0, replica set (single/multi-node), keyfile auth, users | Debian, RedHat |
 | `percona_mysql` | Percona Server for MySQL (master/replica, GTID replication, users/dbs) | Debian, RedHat |
 | `percona_postgresql` | Percona Distribution for PostgreSQL (PGTune auto-tuning, `pg_stat_monitor`, streaming replication) | Debian, RedHat |

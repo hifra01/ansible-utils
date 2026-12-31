@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for nodejs pre-flight validation
+
+- name: Validate required string and path variables
+  ansible.builtin.assert:
+    that:
+      - nodejs_nvm_version is string
+      - (nodejs_nvm_version | trim | length) > 0
+      - nodejs_nvm_repo_url is string
+      - (nodejs_nvm_repo_url | trim | length) > 0
+      - nodejs_default_version is string
+      - (nodejs_default_version | trim | length) > 0
+      - nodejs_nvm_dir is string
+      - nodejs_nvm_dir.startswith('/')
+      - nodejs_symlink_dir is string
+      - nodejs_symlink_dir.startswith('/')
+      - nodejs_profile_script_path is string
+      - nodejs_profile_script_path.startswith('/')
+    fail_msg: >-
+      nodejs_nvm_version, nodejs_nvm_repo_url, and nodejs_default_version must be non-empty strings,
+      and nodejs_nvm_dir, nodejs_symlink_dir, and nodejs_profile_script_path must be absolute paths starting with '/'.
+
+- name: Validate boolean role variables
+  ansible.builtin.assert:
+    that:
+      - nodejs_upgrade_versions is boolean
+      - nodejs_manage_symlinks is boolean
+      - nodejs_force_symlinks is boolean
+      - nodejs_configure_profile is boolean
+      - nodejs_configure_interactive_shells is boolean
+      - nodejs_enable_corepack is boolean
+      - nodejs_nvm_group_writable is boolean
+    fail_msg: >-
+      Boolean options (nodejs_upgrade_versions, nodejs_manage_symlinks, nodejs_force_symlinks,
+      nodejs_configure_profile, nodejs_configure_interactive_shells, nodejs_enable_corepack,
+      nodejs_nvm_group_writable) must be valid booleans.
+
+- name: Validate nodejs_versions and nodejs_absent_versions lists
+  ansible.builtin.assert:
+    that:
+      - nodejs_versions is sequence and nodejs_versions is not string and nodejs_versions is not mapping
+      - nodejs_absent_versions is sequence and nodejs_absent_versions is not string and nodejs_absent_versions is not mapping
+      - nodejs_versions | select('string') | map('trim') | reject('equalto', '') | list | length == nodejs_versions | length
+      - nodejs_absent_versions | select('string') | map('trim') | reject('equalto', '') | list | length == nodejs_absent_versions | length
+    fail_msg: "nodejs_versions and nodejs_absent_versions must be lists of non-empty strings."
+
+- name: Validate no overlap between absent versions and desired versions
+  ansible.builtin.assert:
+    that:
+      - >-
+        (nodejs_absent_versions | map('trim') | map('regex_replace', '^v', '') | list)
+        | intersect((nodejs_versions + [nodejs_default_version]) | map('trim') | map('regex_replace', '^v', '') | list)
+        | length == 0
+    fail_msg: >-
+      nodejs_absent_versions must not overlap with nodejs_default_version or nodejs_versions.
+
+- name: Validate nodejs_global_packages variable is a list
+  ansible.builtin.assert:
+    that:
+      - nodejs_global_packages is sequence and nodejs_global_packages is not string and nodejs_global_packages is not mapping
+    fail_msg: "nodejs_global_packages must be a list of package name strings or mappings."
+
+- name: Validate nodejs_global_packages entries
+  ansible.builtin.assert:
+    that:
+      - >-
+        (nodejs_pkg_entry is string and (nodejs_pkg_entry | trim | length) > 0)
+        or (
+          nodejs_pkg_entry is mapping
+          and (nodejs_pkg_entry.name is defined)
+          and (nodejs_pkg_entry.name is string)
+          and ((nodejs_pkg_entry.name | trim | length) > 0)
+          and ((nodejs_pkg_entry.state | default('present')) in ['present', 'absent'])
+          and (nodejs_pkg_entry.version is not defined or nodejs_pkg_entry.version is none or nodejs_pkg_entry.version is string)
+        )
+    fail_msg: >-
+      Each entry in nodejs_global_packages must be a non-empty string or a mapping with a non-empty 'name',
+      optional string 'version', and 'state' set to 'present' or 'absent'.
+  loop: "{{ nodejs_global_packages }}"
+  loop_control:
+    loop_var: nodejs_pkg_entry
