@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT-0
+---
+# OS-specific variables for RedHat family (firewalld backend)
+cloudflare_firewall_backend: "firewalld"
+cloudflare_firewall_packages:
+  - firewalld
+cloudflare_firewall_service_name: "firewalld"

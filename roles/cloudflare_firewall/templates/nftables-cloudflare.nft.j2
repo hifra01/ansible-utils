@@ -1,0 +1,108 @@
+# Managed by Ansible (hifra01.utils.cloudflare_firewall)
+# Non-destructive nftables integration: only manages chain cloudflare_firewall_input
+# and role-owned sets. Never flushes the ruleset or manual rules in chain input.
+
+add table inet filter
+add chain inet filter input { type filter hook input priority filter; policy drop; }
+
+add set inet filter cloudflare_firewall_cf_v4 { type ipv4_addr; flags interval; auto-merge; }
+{% if cloudflare_firewall_ipv6_enabled | bool %}
+add set inet filter cloudflare_firewall_cf_v6 { type ipv6_addr; flags interval; auto-merge; }
+{% endif %}
+
+{% set _ssh_v4 = cloudflare_firewall_ssh_allowed_cidrs | reject('search', ':') | list %}
+{% set _ssh_v6 = cloudflare_firewall_ssh_allowed_cidrs | select('search', ':') | list %}
+{% set _priv_v4 = cloudflare_firewall_private_cidrs | reject('search', ':') | list %}
+{% set _priv_v6 = cloudflare_firewall_private_cidrs | select('search', ':') | list %}
+
+{% if cloudflare_firewall_ssh_enabled | bool and _ssh_v4 | length > 0 %}
+add set inet filter cloudflare_firewall_ssh_v4 { type ipv4_addr; flags interval; auto-merge; }
+flush set inet filter cloudflare_firewall_ssh_v4
+add element inet filter cloudflare_firewall_ssh_v4 { {{ _ssh_v4 | join(', ') }} }
+{% endif %}
+{% if cloudflare_firewall_ssh_enabled | bool and _ssh_v6 | length > 0 %}
+add set inet filter cloudflare_firewall_ssh_v6 { type ipv6_addr; flags interval; auto-merge; }
+flush set inet filter cloudflare_firewall_ssh_v6
+add element inet filter cloudflare_firewall_ssh_v6 { {{ _ssh_v6 | join(', ') }} }
+{% endif %}
+
+{% if cloudflare_firewall_allow_private_ips | bool and _priv_v4 | length > 0 %}
+add set inet filter cloudflare_firewall_private_v4 { type ipv4_addr; flags interval; auto-merge; }
+flush set inet filter cloudflare_firewall_private_v4
+add element inet filter cloudflare_firewall_private_v4 { {{ _priv_v4 | join(', ') }} }
+{% endif %}
+{% if cloudflare_firewall_allow_private_ips | bool and _priv_v6 | length > 0 %}
+add set inet filter cloudflare_firewall_private_v6 { type ipv6_addr; flags interval; auto-merge; }
+flush set inet filter cloudflare_firewall_private_v6
+add element inet filter cloudflare_firewall_private_v6 { {{ _priv_v6 | join(', ') }} }
+{% endif %}
+
+add chain inet filter cloudflare_firewall_input
+flush chain inet filter cloudflare_firewall_input
+
+# Baseline stateful and loopback rules
+add rule inet filter cloudflare_firewall_input iif "lo" accept
+add rule inet filter cloudflare_firewall_input ct state established,related accept
+add rule inet filter cloudflare_firewall_input ct state invalid drop
+add rule inet filter cloudflare_firewall_input ip protocol icmp accept
+add rule inet filter cloudflare_firewall_input ip6 nexthdr ipv6-icmp accept
+
+{% if cloudflare_firewall_ssh_enabled | bool %}
+# Managed SSH rule(s)
+{% if cloudflare_firewall_ssh_allowed_cidrs | length == 0 %}
+add rule inet filter cloudflare_firewall_input tcp dport {{ cloudflare_firewall_ssh_port }} accept comment "cloudflare_firewall:ssh"
+{% else %}
+{% if _ssh_v4 | length > 0 %}
+add rule inet filter cloudflare_firewall_input ip saddr @cloudflare_firewall_ssh_v4 tcp dport {{ cloudflare_firewall_ssh_port }} accept comment "cloudflare_firewall:ssh"
+{% endif %}
+{% if _ssh_v6 | length > 0 %}
+add rule inet filter cloudflare_firewall_input ip6 saddr @cloudflare_firewall_ssh_v6 tcp dport {{ cloudflare_firewall_ssh_port }} accept comment "cloudflare_firewall:ssh"
+{% endif %}
+{% endif %}
+{% endif %}
+
+{% if cloudflare_firewall_allow_private_ips | bool %}
+# Managed private network rule(s)
+{% if cloudflare_firewall_private_ports | length == 0 %}
+{% if _priv_v4 | length > 0 %}
+add rule inet filter cloudflare_firewall_input ip saddr @cloudflare_firewall_private_v4 accept comment "cloudflare_firewall:private"
+{% endif %}
+{% if _priv_v6 | length > 0 %}
+add rule inet filter cloudflare_firewall_input ip6 saddr @cloudflare_firewall_private_v6 accept comment "cloudflare_firewall:private"
+{% endif %}
+{% else %}
+{% set _priv_tcp = [] %}
+{% set _priv_udp = [] %}
+{% for p in cloudflare_firewall_private_ports %}
+{% if p is string and '/' in p %}
+{% set _pnum = p.split('/')[0] %}
+{% set _pproto = p.split('/')[1] %}
+{% if _pproto == 'udp' %}
+{% set _ = _priv_udp.append(_pnum) %}
+{% else %}
+{% set _ = _priv_tcp.append(_pnum) %}
+{% endif %}
+{% else %}
+{% set _ = _priv_tcp.append(p | string) %}
+{% endif %}
+{% endfor %}
+{% if _priv_v4 | length > 0 and _priv_tcp | length > 0 %}
+add rule inet filter cloudflare_firewall_input ip saddr @cloudflare_firewall_private_v4 tcp dport { {{ _priv_tcp | join(', ') }} } accept comment "cloudflare_firewall:private"
+{% endif %}
+{% if _priv_v4 | length > 0 and _priv_udp | length > 0 %}
+add rule inet filter cloudflare_firewall_input ip saddr @cloudflare_firewall_private_v4 udp dport { {{ _priv_udp | join(', ') }} } accept comment "cloudflare_firewall:private"
+{% endif %}
+{% if _priv_v6 | length > 0 and _priv_tcp | length > 0 %}
+add rule inet filter cloudflare_firewall_input ip6 saddr @cloudflare_firewall_private_v6 tcp dport { {{ _priv_tcp | join(', ') }} } accept comment "cloudflare_firewall:private"
+{% endif %}
+{% if _priv_v6 | length > 0 and _priv_udp | length > 0 %}
+add rule inet filter cloudflare_firewall_input ip6 saddr @cloudflare_firewall_private_v6 udp dport { {{ _priv_udp | join(', ') }} } accept comment "cloudflare_firewall:private"
+{% endif %}
+{% endif %}
+{% endif %}
+
+# Managed Cloudflare HTTP/HTTPS rule(s)
+add rule inet filter cloudflare_firewall_input ip saddr @cloudflare_firewall_cf_v4 tcp dport { {{ cloudflare_firewall_ports | join(', ') }} } accept comment "cloudflare_firewall:cf"
+{% if cloudflare_firewall_ipv6_enabled | bool %}
+add rule inet filter cloudflare_firewall_input ip6 saddr @cloudflare_firewall_cf_v6 tcp dport { {{ cloudflare_firewall_ports | join(', ') }} } accept comment "cloudflare_firewall:cf"
+{% endif %}

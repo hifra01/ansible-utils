@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: MIT-0
+---
+# RedHat-family firewalld backend: uses firewall-cmd directly for Rocky 8 Python 3.9 compatibility
+# and dedicated ipsets + custom SSH service so manual firewalld rules are never touched.
+
+- name: Ensure firewalld service is enabled and running
+  ansible.builtin.systemd_service:
+    name: "{{ cloudflare_firewall_service_name }}"
+    enabled: true
+    state: started
+
+- name: Detect active firewalld default zone
+  ansible.builtin.command: firewall-cmd --get-default-zone
+  register: _cloudflare_firewall_fwd_zone_cmd
+  changed_when: false
+
+- name: Set firewalld default zone fact
+  ansible.builtin.set_fact:
+    _cloudflare_firewall_fwd_zone: "{{ _cloudflare_firewall_fwd_zone_cmd.stdout | trim }}"
+
+- name: Ensure Cloudflare firewalld ipsets exist permanently
+  ansible.builtin.shell: |
+    set -euo pipefail
+    CHANGED=0
+    ensure_ipset() {
+      local name="$1"
+      local family="$2"
+      if ! firewall-cmd --permanent --get-ipsets | tr ' ' '\n' | grep -Fxq "${name}"; then
+        firewall-cmd --permanent --new-ipset="${name}" --type=hash:net --option="family=${family}" >/dev/null
+        CHANGED=1
+      fi
+    }
+    ensure_ipset "cloudflare_firewall_cf_v4" "inet"
+    if [[ "{{ cloudflare_firewall_ipv6_enabled | bool | lower }}" == "true" ]]; then
+      ensure_ipset "cloudflare_firewall_cf_v6" "inet6"
+    fi
+    if [[ "${CHANGED}" -eq 1 ]]; then echo "CHANGED"; else echo "UNCHANGED"; fi
+  args:
+    executable: /bin/bash
+  register: _cloudflare_firewall_fwd_cf_ipsets
+  changed_when: "'CHANGED' in _cloudflare_firewall_fwd_cf_ipsets.stdout_lines"
+  notify: "reload firewalld"
+
+- name: Deploy custom firewalld SSH service definition
+  ansible.builtin.template:
+    src: firewalld-ssh-service.xml.j2
+    dest: /etc/firewalld/services/cloudflare-firewall-ssh.xml
+    owner: root
+    group: root
+    mode: '0644'
+  register: _cloudflare_firewall_fwd_ssh_xml
+  notify: "reload firewalld"
+
+- name: Flush handlers before referencing new firewalld ipsets or custom SSH service
+  ansible.builtin.meta: flush_handlers
+
+- name: Stage managed SSH rules and handle OS-default ssh service in firewalld
+  ansible.builtin.shell: |
+    set -euo pipefail
+    CHANGED=0
+    ZONE="{{ _cloudflare_firewall_fwd_zone }}"
+    SSH_ENABLED="{{ cloudflare_firewall_ssh_enabled | bool | lower }}"
+    SSH_PORT="{{ cloudflare_firewall_ssh_port }}"
+    SSH_CIDRS="{{ cloudflare_firewall_ssh_allowed_cidrs | join(',') }}"
+
+    SSH_V4_LIST="$(mktemp)"
+    SSH_V6_LIST="$(mktemp)"
+    DESIRED_RICH="$(mktemp)"
+    CURRENT_RICH="$(mktemp)"
+    trap 'rm -f "$SSH_V4_LIST" "$SSH_V6_LIST" "$DESIRED_RICH" "$CURRENT_RICH"' EXIT
+
+    if [[ -n "${SSH_CIDRS}" ]]; then
+      IFS=',' read -ra cidrs <<< "${SSH_CIDRS}"
+      for cidr in "${cidrs[@]}"; do
+        [[ -z "${cidr}" ]] && continue
+        if [[ "${cidr}" == *:* ]]; then
+          echo "${cidr}" >> "${SSH_V6_LIST}"
+        else
+          echo "${cidr}" >> "${SSH_V4_LIST}"
+        fi
+      done
+    fi
+    sort -u "${SSH_V4_LIST}" -o "${SSH_V4_LIST}"
+    sort -u "${SSH_V6_LIST}" -o "${SSH_V6_LIST}"
+
+    sync_ipset() {
+      local name="$1"
+      local family="$2"
+      local desired_file="$3"
+      local cur_file
+      cur_file="$(mktemp)"
+      if ! firewall-cmd --permanent --get-ipsets | tr ' ' '\n' | grep -Fxq "${name}"; then
+        firewall-cmd --permanent --new-ipset="${name}" --type=hash:net --option="family=${family}" >/dev/null
+        CHANGED=1
+      fi
+      firewall-cmd --permanent --ipset="${name}" --get-entries | sed '/^$/d' | sort -u > "${cur_file}"
+      while IFS= read -r e; do
+        [[ -z "${e}" ]] && continue
+        if ! grep -Fxq "${e}" "${cur_file}"; then
+          firewall-cmd --permanent --ipset="${name}" --add-entry="${e}" >/dev/null
+          CHANGED=1
+        fi
+      done < "${desired_file}"
+      while IFS= read -r e; do
+        [[ -z "${e}" ]] && continue
+        if ! grep -Fxq "${e}" "${desired_file}"; then
+          firewall-cmd --permanent --ipset="${name}" --remove-entry="${e}" >/dev/null
+          CHANGED=1
+        fi
+      done < "${cur_file}"
+      rm -f "${cur_file}"
+    }
+
+    if [[ "${SSH_ENABLED}" == "true" ]]; then
+      if [[ -z "${SSH_CIDRS}" ]]; then
+        # Unrestricted managed SSH port via custom service
+        if ! firewall-cmd --permanent --zone="${ZONE}" --query-service=cloudflare-firewall-ssh >/dev/null 2>&1; then
+          firewall-cmd --permanent --zone="${ZONE}" --add-service=cloudflare-firewall-ssh >/dev/null
+          CHANGED=1
+        fi
+      else
+        # CIDR-restricted managed SSH via dedicated ipsets + rich rules
+        if [[ -s "${SSH_V4_LIST}" ]]; then
+          sync_ipset "cloudflare_firewall_ssh_v4" "inet" "${SSH_V4_LIST}"
+          echo "rule family=\"ipv4\" source ipset=\"cloudflare_firewall_ssh_v4\" port port=\"${SSH_PORT}\" protocol=\"tcp\" accept" >> "${DESIRED_RICH}"
+        fi
+        if [[ -s "${SSH_V6_LIST}" ]]; then
+          sync_ipset "cloudflare_firewall_ssh_v6" "inet6" "${SSH_V6_LIST}"
+          echo "rule family=\"ipv6\" source ipset=\"cloudflare_firewall_ssh_v6\" port port=\"${SSH_PORT}\" protocol=\"tcp\" accept" >> "${DESIRED_RICH}"
+        fi
+        # Add missing desired SSH rich rules before removing old service
+        while IFS= read -r rule; do
+          [[ -z "${rule}" ]] && continue
+          if ! firewall-cmd --permanent --zone="${ZONE}" --query-rich-rule="${rule}" >/dev/null 2>&1; then
+            firewall-cmd --permanent --zone="${ZONE}" --add-rich-rule="${rule}" >/dev/null
+            CHANGED=1
+          fi
+        done < "${DESIRED_RICH}"
+        # Remove unrestricted custom SSH service if switching to CIDR-restricted
+        if firewall-cmd --permanent --zone="${ZONE}" --query-service=cloudflare-firewall-ssh >/dev/null 2>&1; then
+          firewall-cmd --permanent --zone="${ZONE}" --remove-service=cloudflare-firewall-ssh >/dev/null
+          CHANGED=1
+        fi
+      fi
+    else
+      if firewall-cmd --permanent --zone="${ZONE}" --query-service=cloudflare-firewall-ssh >/dev/null 2>&1; then
+        firewall-cmd --permanent --zone="${ZONE}" --remove-service=cloudflare-firewall-ssh >/dev/null
+        CHANGED=1
+      fi
+    fi
+
+    # Prune stale managed SSH rich rules
+    firewall-cmd --permanent --zone="${ZONE}" --list-rich-rules | grep -E 'ipset="cloudflare_firewall_ssh_v[46]"' > "${CURRENT_RICH}" || true
+    while IFS= read -r rule; do
+      [[ -z "${rule}" ]] && continue
+      if ! grep -Fxq "${rule}" "${DESIRED_RICH}"; then
+        firewall-cmd --permanent --zone="${ZONE}" --remove-rich-rule="${rule}" >/dev/null
+        CHANGED=1
+      fi
+    done < "${CURRENT_RICH}"
+
+    # Remove OS-default ssh service ONLY after staging new SSH rule when custom port or CIDR restriction is set
+    if [[ "${SSH_ENABLED}" == "true" ]] && { [[ "${SSH_PORT}" != "22" ]] || [[ -n "${SSH_CIDRS}" ]]; }; then
+      if firewall-cmd --permanent --zone="${ZONE}" --query-service=ssh >/dev/null 2>&1; then
+        firewall-cmd --permanent --zone="${ZONE}" --remove-service=ssh >/dev/null
+        CHANGED=1
+      fi
+    fi
+
+    if [[ "${CHANGED}" -eq 1 ]]; then echo "CHANGED"; else echo "UNCHANGED"; fi
+  args:
+    executable: /bin/bash
+  register: _cloudflare_firewall_fwd_ssh
+  changed_when: "'CHANGED' in _cloudflare_firewall_fwd_ssh.stdout_lines"
+  notify: "reload firewalld"
+
+- name: Reconcile Cloudflare web port and private IP rich rules in firewalld
+  ansible.builtin.shell: |
+    set -euo pipefail
+    CHANGED=0
+    ZONE="{{ _cloudflare_firewall_fwd_zone }}"
+    IPV6_ENABLED="{{ cloudflare_firewall_ipv6_enabled | bool | lower }}"
+    CF_PORTS="{{ cloudflare_firewall_ports | join(',') }}"
+    ALLOW_PRIVATE="{{ cloudflare_firewall_allow_private_ips | bool | lower }}"
+    PRIV_CIDRS="{{ cloudflare_firewall_private_cidrs | join(',') }}"
+    PRIV_PORTS="{{ cloudflare_firewall_private_ports | join(',') }}"
+
+    PRIV_V4_LIST="$(mktemp)"
+    PRIV_V6_LIST="$(mktemp)"
+    DESIRED_RICH="$(mktemp)"
+    CURRENT_RICH="$(mktemp)"
+    trap 'rm -f "$PRIV_V4_LIST" "$PRIV_V6_LIST" "$DESIRED_RICH" "$CURRENT_RICH"' EXIT
+
+    # Cloudflare web port rich rules
+    IFS=',' read -ra cf_ports <<< "${CF_PORTS}"
+    for p in "${cf_ports[@]}"; do
+      [[ -z "${p}" ]] && continue
+      echo "rule family=\"ipv4\" source ipset=\"cloudflare_firewall_cf_v4\" port port=\"${p}\" protocol=\"tcp\" accept" >> "${DESIRED_RICH}"
+      if [[ "${IPV6_ENABLED}" == "true" ]]; then
+        echo "rule family=\"ipv6\" source ipset=\"cloudflare_firewall_cf_v6\" port port=\"${p}\" protocol=\"tcp\" accept" >> "${DESIRED_RICH}"
+      fi
+    done
+
+    sync_ipset() {
+      local name="$1"
+      local family="$2"
+      local desired_file="$3"
+      local cur_file
+      cur_file="$(mktemp)"
+      if ! firewall-cmd --permanent --get-ipsets | tr ' ' '\n' | grep -Fxq "${name}"; then
+        firewall-cmd --permanent --new-ipset="${name}" --type=hash:net --option="family=${family}" >/dev/null
+        CHANGED=1
+      fi
+      firewall-cmd --permanent --ipset="${name}" --get-entries | sed '/^$/d' | sort -u > "${cur_file}"
+      while IFS= read -r e; do
+        [[ -z "${e}" ]] && continue
+        if ! grep -Fxq "${e}" "${cur_file}"; then
+          firewall-cmd --permanent --ipset="${name}" --add-entry="${e}" >/dev/null
+          CHANGED=1
+        fi
+      done < "${desired_file}"
+      while IFS= read -r e; do
+        [[ -z "${e}" ]] && continue
+        if ! grep -Fxq "${e}" "${desired_file}"; then
+          firewall-cmd --permanent --ipset="${name}" --remove-entry="${e}" >/dev/null
+          CHANGED=1
+        fi
+      done < "${cur_file}"
+      rm -f "${cur_file}"
+    }
+
+    if [[ "${ALLOW_PRIVATE}" == "true" ]]; then
+      IFS=',' read -ra cidrs <<< "${PRIV_CIDRS}"
+      for cidr in "${cidrs[@]}"; do
+        [[ -z "${cidr}" ]] && continue
+        if [[ "${cidr}" == *:* ]]; then
+          echo "${cidr}" >> "${PRIV_V6_LIST}"
+        else
+          echo "${cidr}" >> "${PRIV_V4_LIST}"
+        fi
+      done
+      sort -u "${PRIV_V4_LIST}" -o "${PRIV_V4_LIST}"
+      sort -u "${PRIV_V6_LIST}" -o "${PRIV_V6_LIST}"
+
+      if [[ -s "${PRIV_V4_LIST}" ]]; then
+        sync_ipset "cloudflare_firewall_private_v4" "inet" "${PRIV_V4_LIST}"
+        if [[ -z "${PRIV_PORTS}" ]]; then
+          echo "rule family=\"ipv4\" source ipset=\"cloudflare_firewall_private_v4\" accept" >> "${DESIRED_RICH}"
+        else
+          IFS=',' read -ra pspecs <<< "${PRIV_PORTS}"
+          for pspec in "${pspecs[@]}"; do
+            [[ -z "${pspec}" ]] && continue
+            if [[ "${pspec}" == */* ]]; then pnum="${pspec%%/*}"; pproto="${pspec##*/}"; else pnum="${pspec}"; pproto="tcp"; fi
+            echo "rule family=\"ipv4\" source ipset=\"cloudflare_firewall_private_v4\" port port=\"${pnum}\" protocol=\"${pproto}\" accept" >> "${DESIRED_RICH}"
+          done
+        fi
+      fi
+
+      if [[ -s "${PRIV_V6_LIST}" ]]; then
+        sync_ipset "cloudflare_firewall_private_v6" "inet6" "${PRIV_V6_LIST}"
+        if [[ -z "${PRIV_PORTS}" ]]; then
+          echo "rule family=\"ipv6\" source ipset=\"cloudflare_firewall_private_v6\" accept" >> "${DESIRED_RICH}"
+        else
+          IFS=',' read -ra pspecs <<< "${PRIV_PORTS}"
+          for pspec in "${pspecs[@]}"; do
+            [[ -z "${pspec}" ]] && continue
+            if [[ "${pspec}" == */* ]]; then pnum="${pspec%%/*}"; pproto="${pspec##*/}"; else pnum="${pspec}"; pproto="tcp"; fi
+            echo "rule family=\"ipv6\" source ipset=\"cloudflare_firewall_private_v6\" port port=\"${pnum}\" protocol=\"${pproto}\" accept" >> "${DESIRED_RICH}"
+          done
+        fi
+      fi
+    fi
+
+    # Add missing desired rich rules
+    while IFS= read -r rule; do
+      [[ -z "${rule}" ]] && continue
+      if ! firewall-cmd --permanent --zone="${ZONE}" --query-rich-rule="${rule}" >/dev/null 2>&1; then
+        firewall-cmd --permanent --zone="${ZONE}" --add-rich-rule="${rule}" >/dev/null
+        CHANGED=1
+      fi
+    done < "${DESIRED_RICH}"
+
+    # Prune stale rich rules strictly referencing cloudflare_firewall_cf_* or cloudflare_firewall_private_* ipsets
+    firewall-cmd --permanent --zone="${ZONE}" --list-rich-rules | grep -E 'ipset="cloudflare_firewall_(cf|private)_v[46]"' > "${CURRENT_RICH}" || true
+    while IFS= read -r rule; do
+      [[ -z "${rule}" ]] && continue
+      if ! grep -Fxq "${rule}" "${DESIRED_RICH}"; then
+        firewall-cmd --permanent --zone="${ZONE}" --remove-rich-rule="${rule}" >/dev/null
+        CHANGED=1
+      fi
+    done < "${CURRENT_RICH}"
+
+    if [[ "${CHANGED}" -eq 1 ]]; then echo "CHANGED"; else echo "UNCHANGED"; fi
+  args:
+    executable: /bin/bash
+  register: _cloudflare_firewall_fwd_rules
+  changed_when: "'CHANGED' in _cloudflare_firewall_fwd_rules.stdout_lines"
+  notify: "reload firewalld"
+
+- name: Flush handlers to apply firewalld changes
+  ansible.builtin.meta: flush_handlers

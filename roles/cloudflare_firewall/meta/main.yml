@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT-0
+---
+galaxy_info:
+  author: Hilman F. Rakhmad
+  description: Configure OS-native firewalls (UFW, nftables, firewalld) to allow HTTP/HTTPS exclusively from Cloudflare IPs without affecting manual rules.
+  company: hifra.dev
+  license: MIT
+  min_ansible_version: "2.21"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+        - resolute
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+    - name: EL
+      versions:
+        - "8"
+        - "9"
+        - "10"
+  galaxy_tags:
+    - cloudflare
+    - firewall
+    - ufw
+    - nftables
+    - firewalld
+    - security
+    - linux
+
+dependencies: []

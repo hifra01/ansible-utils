@@ -1,0 +1,9 @@
+# Managed by Ansible (hifra01.utils.cloudflare_firewall)
+[Unit]
+Description=Synchronize Cloudflare IP firewall rules
+After=network-online.target {{ cloudflare_firewall_service_name }}.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cloudflare-firewall-update

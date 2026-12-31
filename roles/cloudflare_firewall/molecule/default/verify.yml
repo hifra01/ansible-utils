@@ -1,0 +1,168 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify cloudflare-firewall-update.timer is enabled
+      ansible.builtin.command: systemctl is-enabled cloudflare-firewall-update.timer
+      register: _verify_timer_enabled
+      changed_when: false
+      failed_when: _verify_timer_enabled.stdout | trim != 'enabled'
+
+    - name: Verify cloudflare-firewall-update.timer is active
+      ansible.builtin.command: systemctl is-active cloudflare-firewall-update.timer
+      register: _verify_timer_active
+      changed_when: false
+      failed_when: _verify_timer_active.stdout | trim != 'active'
+
+    - name: Verify Ubuntu UFW firewall state and rules
+      when: ansible_facts.distribution == 'Ubuntu'
+      block:
+        - name: Read UFW verbose status
+          ansible.builtin.command: ufw status verbose
+          register: _verify_ufw_status
+          changed_when: false
+
+        - name: Assert UFW is active, default-deny incoming, and preserves manual + managed rules
+          ansible.builtin.assert:
+            that:
+              - "'Status: active' in _verify_ufw_status.stdout"
+              - "'deny (incoming)' in _verify_ufw_status.stdout"
+              - "'2222/tcp' in _verify_ufw_status.stdout"
+              - "'cloudflare_firewall:ssh' in _verify_ufw_status.stdout"
+              - "'cloudflare_firewall:cf' in _verify_ufw_status.stdout"
+              - "'cloudflare_firewall:private' in _verify_ufw_status.stdout"
+              - "'10.0.0.0/8' in _verify_ufw_status.stdout"
+              - "'9100/tcp' in _verify_ufw_status.stdout"
+              - "'manual:exporter' in _verify_ufw_status.stdout"
+              - "'198.51.100.10' in _verify_ufw_status.stdout"
+              - "'manual:admin-ip' in _verify_ufw_status.stdout"
+            fail_msg: "UFW status verification failed:\n{{ _verify_ufw_status.stdout }}"
+
+    - name: Verify Debian nftables firewall state and rules
+      when: ansible_facts.distribution == 'Debian'
+      block:
+        - name: Assert nftables service is enabled
+          ansible.builtin.command: systemctl is-enabled nftables.service
+          register: _verify_nft_enabled
+          changed_when: false
+          failed_when: _verify_nft_enabled.stdout | trim != 'enabled'
+
+        - name: Assert nftables service is active
+          ansible.builtin.command: systemctl is-active nftables.service
+          register: _verify_nft_active
+          changed_when: false
+          failed_when: _verify_nft_active.stdout | trim != 'active'
+
+        - name: Read nftables table inet filter
+          ansible.builtin.command: nft list table inet filter
+          register: _verify_nft_table
+          changed_when: false
+
+        - name: Assert nftables policy drop, jump, managed sets/rules, and manual rules
+          ansible.builtin.assert:
+            that:
+              - "'policy drop;' in _verify_nft_table.stdout"
+              - "'cloudflare_firewall:jump' in _verify_nft_table.stdout"
+              - "'cloudflare_firewall_cf_v4' in _verify_nft_table.stdout"
+              - "'cloudflare_firewall_cf_v6' in _verify_nft_table.stdout"
+              - "'cloudflare_firewall_private_v4' in _verify_nft_table.stdout"
+              - "'tcp dport 2222 accept' in _verify_nft_table.stdout"
+              - "'manual:exporter' in _verify_nft_table.stdout"
+              - "'manual:admin-ip' in _verify_nft_table.stdout"
+            fail_msg: "nftables verification failed:\n{{ _verify_nft_table.stdout }}"
+
+    - name: Verify RedHat firewalld state and rules
+      when: ansible_facts.os_family == 'RedHat'
+      block:
+        - name: Assert firewalld service is active and enabled
+          ansible.builtin.assert:
+            that:
+              - "'firewalld.service' in ansible_facts.services"
+              - ansible_facts.services['firewalld.service'].state == 'running'
+              - ansible_facts.services['firewalld.service'].status == 'enabled'
+
+        - name: Inspect firewalld active zone configuration
+          ansible.builtin.command: firewall-cmd --list-all
+          register: _verify_fwd_zone
+          changed_when: false
+
+        - name: Inspect firewalld Cloudflare IPv4 ipset
+          ansible.builtin.command: firewall-cmd --permanent --ipset=cloudflare_firewall_cf_v4 --get-entries
+          register: _verify_fwd_cf_v4
+          changed_when: false
+
+        - name: Assert firewalld custom SSH, removed default ssh, CF ipsets, private IP rules, and manual rules
+          ansible.builtin.assert:
+            that:
+              - "'cloudflare-firewall-ssh' in _verify_fwd_zone.stdout"
+              - "_verify_fwd_zone.stdout is not regex('services:.*\\bssh\\b')"
+              - "'cloudflare_firewall_cf_v4' in _verify_fwd_zone.stdout"
+              - "'cloudflare_firewall_cf_v6' in _verify_fwd_zone.stdout"
+              - "'cloudflare_firewall_private_v4' in _verify_fwd_zone.stdout"
+              - "'9100/tcp' in _verify_fwd_zone.stdout"
+              - "'198.51.100.10/32' in _verify_fwd_zone.stdout"
+              - "_verify_fwd_cf_v4.stdout | trim | length > 0"
+            fail_msg: "firewalld verification failed:\n{{ _verify_fwd_zone.stdout }}"
+
+    - name: Test simulated Cloudflare IP feed update, pruning, and fail-safe abort
+      ansible.builtin.shell: |
+        set -euo pipefail
+        TESTDIR="$(mktemp -d)"
+        trap 'rm -rf "$TESTDIR"' EXIT
+
+        source /etc/cloudflare-firewall/config.env
+
+        printf '%s\n' '203.0.113.0/24' '173.245.48.0/20' > "${TESTDIR}/v4.txt"
+        printf '%s\n' '2400:cb00::/32' > "${TESTDIR}/v6.txt"
+        cat > "${TESTDIR}/sim.env" <<EOF
+        BACKEND="${BACKEND}"
+        IPV4_URL="file://${TESTDIR}/v4.txt"
+        IPV6_URL="file://${TESTDIR}/v6.txt"
+        IPV6_ENABLED="${IPV6_ENABLED}"
+        PORTS="${PORTS}"
+        NFT_IPS_FILE="${NFT_IPS_FILE}"
+        EOF
+
+        # 1. Apply simulated feed -> must report CHANGED
+        OUT1="$(CLOUDFLARE_FIREWALL_CONFIG="${TESTDIR}/sim.env" /usr/local/sbin/cloudflare-firewall-update)"
+        [[ "${OUT1}" == *"CHANGED"* ]]
+
+        # 2. Re-apply identical simulated feed -> must report UNCHANGED
+        OUT2="$(CLOUDFLARE_FIREWALL_CONFIG="${TESTDIR}/sim.env" /usr/local/sbin/cloudflare-firewall-update)"
+        [[ "${OUT2}" == *"UNCHANGED"* ]]
+
+        # 3. Apply empty feed -> must fail non-zero and NOT remove 203.0.113.0/24
+        : > "${TESTDIR}/v4.txt"
+        if CLOUDFLARE_FIREWALL_CONFIG="${TESTDIR}/sim.env" /usr/local/sbin/cloudflare-firewall-update >/dev/null 2>&1; then
+          echo "ERROR: empty feed unexpectedly succeeded" >&2
+          exit 1
+        fi
+
+        # 4. Assert 203.0.113.0/24 AND manual rule 9100/tcp are still present
+        case "${BACKEND}" in
+          ufw)
+            ufw status | grep -Fq '203.0.113.0/24'
+            ufw status | grep -Fq '9100/tcp'
+            ufw status | grep -Fq '198.51.100.10'
+            ;;
+          nftables)
+            nft list set inet filter cloudflare_firewall_cf_v4 | grep -Fq '203.0.113.0/24'
+            nft list chain inet filter input | grep -Fq 'manual:exporter'
+            nft list chain inet filter input | grep -Fq 'manual:admin-ip'
+            ;;
+          firewalld)
+            firewall-cmd --permanent --ipset=cloudflare_firewall_cf_v4 --get-entries | grep -Fxq '203.0.113.0/24'
+            firewall-cmd --list-all | grep -Fq '9100/tcp'
+            firewall-cmd --list-all | grep -Fq '198.51.100.10/32'
+            ;;
+        esac
+
+        # 5. Restore live Cloudflare IPs
+        /usr/local/sbin/cloudflare-firewall-update >/dev/null
+      args:
+        executable: /bin/bash
+      changed_when: false

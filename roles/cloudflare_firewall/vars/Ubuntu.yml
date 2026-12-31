@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT-0
+---
+# OS-specific variables for Ubuntu (UFW backend)
+cloudflare_firewall_backend: "ufw"
+cloudflare_firewall_packages:
+  - ufw
+  - curl
+cloudflare_firewall_service_name: "ufw"

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT-0
+---
+# OS-specific variables for Debian (nftables backend)
+cloudflare_firewall_backend: "nftables"
+cloudflare_firewall_packages:
+  - nftables
+  - curl
+cloudflare_firewall_service_name: "nftables"

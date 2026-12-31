@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for cloudflare_firewall
+
+- name: Validate supported OS family
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] in ['Debian', 'RedHat']
+    fail_msg: "This role only supports Debian and RedHat OS families. Current family: {{ ansible_facts['os_family'] }}"
+    quiet: true
+
+- name: Validate role input variables
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Load distribution- or OS-family-specific variables
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', _cloudflare_firewall_vars_files) }}"
+  vars:
+    _cloudflare_firewall_vars_files:
+      files:
+        - "{{ ansible_facts['distribution'] }}.yml"
+        - "{{ ansible_facts['os_family'] }}.yml"
+      paths:
+        - vars
+
+- name: Install OS-native firewall packages
+  ansible.builtin.include_tasks: install.yml
+
+- name: Configure OS-native firewall backend
+  ansible.builtin.include_tasks: "backend-{{ cloudflare_firewall_backend }}.yml"
+
+- name: Deploy Cloudflare IP updater, run initial sync, and manage systemd timer
+  ansible.builtin.include_tasks: updater.yml

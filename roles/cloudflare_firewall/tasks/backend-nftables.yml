@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: MIT-0
+---
+# Debian nftables backend: non-destructive drop-in chain inside table inet filter
+
+- name: Ensure /etc/nftables.d drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/nftables.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Ensure /etc/nftables.conf exists
+  ansible.builtin.file:
+    path: /etc/nftables.conf
+    state: touch
+    owner: root
+    group: root
+    mode: '0755'
+    modification_time: preserve
+    access_time: preserve
+
+- name: Ensure /etc/nftables.conf includes /etc/nftables.d/*.nft
+  ansible.builtin.lineinfile:
+    path: /etc/nftables.conf
+    line: 'include "/etc/nftables.d/*.nft"'
+    state: present
+    insertafter: EOF
+
+- name: Check if Cloudflare nftables IP set drop-in exists
+  ansible.builtin.stat:
+    path: /etc/nftables.d/cloudflare-firewall-ips.nft
+  register: _cloudflare_firewall_nft_ips_stat
+
+- name: Create initial stub Cloudflare nftables IP sets file
+  ansible.builtin.copy:
+    dest: /etc/nftables.d/cloudflare-firewall-ips.nft
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible / cloudflare-firewall-update
+      add table inet filter
+      add set inet filter cloudflare_firewall_cf_v4 { type ipv4_addr; flags interval; auto-merge; }
+      {% if cloudflare_firewall_ipv6_enabled | bool %}
+      add set inet filter cloudflare_firewall_cf_v6 { type ipv6_addr; flags interval; auto-merge; }
+      {% endif %}
+  when: not _cloudflare_firewall_nft_ips_stat.stat.exists
+
+- name: Render managed nftables ruleset drop-in
+  ansible.builtin.template:
+    src: nftables-cloudflare.nft.j2
+    dest: /etc/nftables.d/cloudflare-firewall.nft
+    owner: root
+    group: root
+    mode: '0644'
+    validate: "nft -c -f %s"
+  register: _cloudflare_firewall_nft_conf
+
+- name: Deploy nftables jump helper script for systemd ExecStartPost
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/cloudflare-firewall-nft-jump
+    owner: root
+    group: root
+    mode: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      if ! nft list chain inet filter input >/dev/null 2>&1; then
+        nft add table inet filter
+        nft add chain inet filter input '{ type filter hook input priority filter; policy drop; }'
+      fi
+      if ! nft list chain inet filter input | grep -Fq 'cloudflare_firewall:jump'; then
+        nft insert rule inet filter input position 0 jump cloudflare_firewall_input comment '"cloudflare_firewall:jump"'
+      fi
+
+- name: Ensure nftables systemd drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/nftables.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Ensure nftables service re-attaches cloudflare_firewall_input jump after reload or boot
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nftables.service.d/cloudflare-firewall.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible (hifra01.utils.cloudflare_firewall)
+      [Service]
+      ExecStartPost=/usr/local/sbin/cloudflare-firewall-nft-jump
+      ExecReload=/usr/local/sbin/cloudflare-firewall-nft-jump
+  notify: "reload systemd"
+
+- name: Flush handlers to reload systemd before managing nftables service
+  ansible.builtin.meta: flush_handlers
+
+- name: Ensure nftables service is enabled at boot
+  ansible.builtin.systemd_service:
+    name: "{{ cloudflare_firewall_service_name }}"
+    enabled: true
+    state: started
+
+- name: Ensure nftables jump rule is present in input chain
+  ansible.builtin.shell: |
+    set -euo pipefail
+    CHANGED=0
+    if ! nft list chain inet filter input >/dev/null 2>&1; then
+      nft add table inet filter
+      nft add chain inet filter input '{ type filter hook input priority filter; policy drop; }'
+      CHANGED=1
+    fi
+    if [[ "{{ _cloudflare_firewall_nft_conf.changed | bool | lower }}" == "true" ]] || \
+       ! nft list chain inet filter cloudflare_firewall_input >/dev/null 2>&1; then
+      nft -f /etc/nftables.d/cloudflare-firewall.nft
+      CHANGED=1
+    fi
+    if ! nft list chain inet filter input | grep -Fq 'cloudflare_firewall:jump'; then
+      nft insert rule inet filter input position 0 jump cloudflare_firewall_input comment '"cloudflare_firewall:jump"'
+      CHANGED=1
+    fi
+    if ! nft list chain inet filter input | grep -Fq 'policy drop;'; then
+      nft add chain inet filter input '{ type filter hook input priority filter; policy drop; }'
+      CHANGED=1
+    fi
+    if [[ "${CHANGED}" -eq 1 ]]; then echo "CHANGED"; else echo "UNCHANGED"; fi
+  args:
+    executable: /bin/bash
+  register: _cloudflare_firewall_nft_apply
+  changed_when: "'CHANGED' in _cloudflare_firewall_nft_apply.stdout_lines"

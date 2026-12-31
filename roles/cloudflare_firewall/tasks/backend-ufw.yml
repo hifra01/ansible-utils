@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: MIT-0
+---
+# Ubuntu UFW backend: non-destructive rule management using comment ownership markers
+
+- name: Configure IPv6 support in /etc/default/ufw
+  ansible.builtin.lineinfile:
+    path: /etc/default/ufw
+    regexp: '^IPV6='
+    line: "IPV6={{ 'yes' if (cloudflare_firewall_ipv6_enabled | bool) else 'no' }}"
+    mode: '0644'
+  register: _cloudflare_firewall_ufw_ipv6
+
+- name: Check current UFW default policies and status
+  ansible.builtin.command: ufw status verbose
+  register: _cloudflare_firewall_ufw_status
+  changed_when: false
+
+- name: Set UFW default incoming policy to deny
+  ansible.builtin.command: ufw default deny incoming
+  when: "'deny (incoming)' not in _cloudflare_firewall_ufw_status.stdout"
+  changed_when: true
+
+- name: Set UFW default outgoing policy to allow
+  ansible.builtin.command: ufw default allow outgoing
+  when: "'allow (outgoing)' not in _cloudflare_firewall_ufw_status.stdout"
+  changed_when: true
+
+- name: Stage desired managed SSH rules and prune stale SSH rules
+  ansible.builtin.shell: |
+    set -euo pipefail
+    CHANGED=0
+    SSH_ENABLED="{{ cloudflare_firewall_ssh_enabled | bool | lower }}"
+    SSH_PORT="{{ cloudflare_firewall_ssh_port }}"
+    SSH_CIDRS="{{ cloudflare_firewall_ssh_allowed_cidrs | join(',') }}"
+
+    DESIRED="$(mktemp)"
+    CURRENT="$(mktemp)"
+    TO_DELETE="$(mktemp)"
+    trap 'rm -f "$DESIRED" "$CURRENT" "$TO_DELETE"' EXIT
+
+    if [[ "${SSH_ENABLED}" == "true" ]]; then
+      if [[ -z "${SSH_CIDRS}" ]]; then
+        echo "any|${SSH_PORT}" >> "${DESIRED}"
+      else
+        IFS=',' read -ra cidrs <<< "${SSH_CIDRS}"
+        for cidr in "${cidrs[@]}"; do
+          [[ -n "${cidr}" ]] && echo "${cidr}|${SSH_PORT}" >> "${DESIRED}"
+        done
+      fi
+    fi
+    sort -u "${DESIRED}" -o "${DESIRED}"
+
+    ufw show added | awk '
+      /comment '\''cloudflare_firewall:ssh'\''/ {
+        src="any"; prt=""
+        for (i=1; i<=NF; i++) {
+          if ($i == "from") src=$(i+1)
+          if ($i == "port") prt=$(i+1)
+          if ($i ~ /^[0-9]+\/tcp$/) {
+            prt=$i
+            sub(/\/tcp$/, "", prt)
+          }
+        }
+        if (src != "" && prt != "") print src "|" prt
+      }
+    ' | sort -u > "${CURRENT}"
+
+    # Stage desired SSH rules BEFORE enabling UFW or removing stale rules
+    while IFS='|' read -r src prt; do
+      [[ -z "${src}" ]] && continue
+      if ! grep -Fxq "${src}|${prt}" "${CURRENT}"; then
+        ufw allow proto tcp from "${src}" to any port "${prt}" comment 'cloudflare_firewall:ssh' >/dev/null
+        CHANGED=1
+      fi
+    done < "${DESIRED}"
+
+    # Enable UFW if currently inactive (now that SSH rules are staged)
+    if ufw status | grep -q 'Status: inactive'; then
+      ufw --force enable >/dev/null
+      CHANGED=1
+    fi
+
+    # Prune stale rules strictly tagged with cloudflare_firewall:ssh in reverse order
+    while IFS= read -r line; do
+      num="$(echo "${line}" | sed -n 's/^\[\s*\([0-9]\+\)\].*/\1/p')"
+      [[ -z "${num}" ]] && continue
+      [[ "${line}" != *"# cloudflare_firewall:ssh"* ]] && continue
+      keep=0
+      while IFS='|' read -r src prt; do
+        [[ -z "${src}" ]] && continue
+        if echo "${line}" | grep -qE "[[:space:]]${prt}/tcp[[:space:]]"; then
+          if [[ "${src}" == "any" ]]; then
+            if echo "${line}" | grep -qE "Anywhere(\s|\(v6\)|#)"; then
+              keep=1
+              break
+            fi
+          elif echo "${line}" | grep -Fq "${src}"; then
+            keep=1
+            break
+          fi
+        fi
+      done < "${DESIRED}"
+      if [[ "${keep}" -eq 0 ]]; then
+        echo "${num}" >> "${TO_DELETE}"
+      fi
+    done < <(ufw status numbered)
+
+    if [[ -s "${TO_DELETE}" ]]; then
+      while IFS= read -r num; do
+        ufw --force delete "${num}" >/dev/null
+        CHANGED=1
+      done < <(sort -rn "${TO_DELETE}")
+    fi
+
+    if [[ "${CHANGED}" -eq 1 ]]; then echo "CHANGED"; else echo "UNCHANGED"; fi
+  args:
+    executable: /bin/bash
+  register: _cloudflare_firewall_ufw_ssh
+  changed_when: "'CHANGED' in _cloudflare_firewall_ufw_ssh.stdout_lines"
+
+- name: Reconcile managed private IP rules in UFW
+  ansible.builtin.shell: |
+    set -euo pipefail
+    CHANGED=0
+    ALLOW_PRIVATE="{{ cloudflare_firewall_allow_private_ips | bool | lower }}"
+    PRIV_CIDRS="{{ cloudflare_firewall_private_cidrs | join(',') }}"
+    PRIV_PORTS="{{ cloudflare_firewall_private_ports | join(',') }}"
+
+    DESIRED="$(mktemp)"
+    CURRENT="$(mktemp)"
+    TO_DELETE="$(mktemp)"
+    trap 'rm -f "$DESIRED" "$CURRENT" "$TO_DELETE"' EXIT
+
+    if [[ "${ALLOW_PRIVATE}" == "true" ]]; then
+      IFS=',' read -ra cidrs <<< "${PRIV_CIDRS}"
+      for cidr in "${cidrs[@]}"; do
+        [[ -z "${cidr}" ]] && continue
+        if [[ -z "${PRIV_PORTS}" ]]; then
+          echo "${cidr}|any|any" >> "${DESIRED}"
+        else
+          IFS=',' read -ra pspecs <<< "${PRIV_PORTS}"
+          for pspec in "${pspecs[@]}"; do
+            [[ -z "${pspec}" ]] && continue
+            if [[ "${pspec}" == */* ]]; then
+              pnum="${pspec%%/*}"
+              pproto="${pspec##*/}"
+            else
+              pnum="${pspec}"
+              pproto="tcp"
+            fi
+            echo "${cidr}|${pnum}|${pproto}" >> "${DESIRED}"
+          done
+        fi
+      done
+    fi
+    sort -u "${DESIRED}" -o "${DESIRED}"
+
+    ufw show added | awk '
+      /comment '\''cloudflare_firewall:private'\''/ {
+        src=""; prt="any"; proto="any"
+        for (i=1; i<=NF; i++) {
+          if ($i == "from") src=$(i+1)
+          if ($i == "port") prt=$(i+1)
+          if ($i == "proto") proto=$(i+1)
+        }
+        if (src != "") print src "|" prt "|" proto
+      }
+    ' | sort -u > "${CURRENT}"
+
+    # Add missing desired private IP rules
+    while IFS='|' read -r src prt proto; do
+      [[ -z "${src}" ]] && continue
+      if ! grep -Fxq "${src}|${prt}|${proto}" "${CURRENT}"; then
+        if [[ "${prt}" == "any" ]]; then
+          ufw allow from "${src}" to any comment 'cloudflare_firewall:private' >/dev/null
+        else
+          ufw allow proto "${proto}" from "${src}" to any port "${prt}" comment 'cloudflare_firewall:private' >/dev/null
+        fi
+        CHANGED=1
+      fi
+    done < "${DESIRED}"
+
+    # Prune stale rules strictly tagged with cloudflare_firewall:private in reverse order
+    while IFS= read -r line; do
+      num="$(echo "${line}" | sed -n 's/^\[\s*\([0-9]\+\)\].*/\1/p')"
+      [[ -z "${num}" ]] && continue
+      [[ "${line}" != *"# cloudflare_firewall:private"* ]] && continue
+      keep=0
+      while IFS='|' read -r src prt proto; do
+        [[ -z "${src}" ]] && continue
+        if echo "${line}" | grep -Fq "${src}"; then
+          if [[ "${prt}" == "any" ]]; then
+            if echo "${line}" | grep -qE "Anywhere(\s|\(v6\))"; then
+              keep=1
+              break
+            fi
+          elif echo "${line}" | grep -qE "[[:space:]]${prt}/${proto}[[:space:]]"; then
+            keep=1
+            break
+          fi
+        fi
+      done < "${DESIRED}"
+      if [[ "${keep}" -eq 0 ]]; then
+        echo "${num}" >> "${TO_DELETE}"
+      fi
+    done < <(ufw status numbered)
+
+    if [[ -s "${TO_DELETE}" ]]; then
+      while IFS= read -r num; do
+        ufw --force delete "${num}" >/dev/null
+        CHANGED=1
+      done < <(sort -rn "${TO_DELETE}")
+    fi
+
+    if [[ "${CHANGED}" -eq 1 ]]; then echo "CHANGED"; else echo "UNCHANGED"; fi
+  args:
+    executable: /bin/bash
+  register: _cloudflare_firewall_ufw_private
+  changed_when: "'CHANGED' in _cloudflare_firewall_ufw_private.stdout_lines"
+
+- name: Ensure UFW service is enabled at boot
+  ansible.builtin.systemd_service:
+    name: "{{ cloudflare_firewall_service_name }}"
+    enabled: true
+    state: started
